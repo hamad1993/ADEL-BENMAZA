@@ -1,0 +1,36 @@
+import type { NextFunction, Request, Response } from 'express';
+import type { AppConfig } from '../config/env.js';
+import { ForbiddenError } from '../utils/errors.js';
+
+export function createCorsMiddleware(config: AppConfig) {
+  const allowSet = new Set(config.appOrigins);
+
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const origin = req.headers.origin;
+    if (origin) {
+      const hostHeader = req.headers['x-forwarded-host'] || req.headers.host;
+      const hostValue = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+      const isSameOrigin =
+        typeof hostValue === 'string' &&
+        (origin === `https://${hostValue}` ||
+          (config.nodeEnv !== 'production' && origin === `http://${hostValue}`));
+
+      if (!allowSet.has(origin) && !isSameOrigin) {
+        next(new ForbiddenError('ORIGIN_NOT_ALLOWED', 'Cross-origin request blocked.'));
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-CSRF-Token, X-Requested-With');
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+
+    next();
+  };
+}

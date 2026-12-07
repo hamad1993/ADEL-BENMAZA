@@ -1,0 +1,6 @@
+{
+  "name": "MILEV",
+  "description": "MILEV — Connect • Earn • Grow. Global digital ecosystem Telegram Mini App.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

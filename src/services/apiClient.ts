@@ -1,0 +1,244 @@
+import type { AppSettings, Language, ThemePreference } from '../types';
+
+export interface BackendPublicUser {
+  id: string;
+  telegramUserId: number;
+  username: string | null;
+  firstName: string;
+  lastName: string | null;
+  languageCode: string | null;
+  isPremium: boolean;
+  role: string;
+  createdAt: string;
+  lastLoginAt: string;
+}
+
+export interface BackendPreferences {
+  theme: ThemePreference;
+  language: Language;
+  notificationsEnabled: boolean;
+  soundEnabled: boolean;
+  batterySaver: boolean;
+  hideBalances: boolean;
+  updatedAt?: string;
+}
+
+export interface BackendAuthResponse {
+  verificationMode: 'server_verified';
+  user: BackendPublicUser;
+  preferences: BackendPreferences;
+  csrfToken: string;
+}
+
+export interface BackendActivityItem {
+  id: string;
+  userId: string;
+  eventType: 'receive' | 'send' | 'reward' | 'swap' | 'marketplace';
+  titleKey: string;
+  counterparty: string;
+  counterpartyKey: 'dailyCheckIn' | 'rewardsCenter' | 'taskBonus' | null;
+  taskPlatform: string | null;
+  amount: number;
+  symbol: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface BackendRewardProgress {
+  userId: string;
+  xp: number;
+  streakDays: number;
+  lastDailyClaimAt: string | null;
+  dailyClaimed: boolean;
+  completedTaskIds: string[];
+  achievements: Array<{
+    id: string;
+    titleKey: string;
+    descriptionKey: string;
+    unlocked: boolean;
+    progress: number;
+    target: number;
+    badgeColor: 'gold' | 'purple' | 'emerald' | 'blue';
+  }>;
+  updatedAt: string;
+}
+
+export interface BackendCommunityComment {
+  id: string;
+  postId: string;
+  authorUserId: string | null;
+  authorName: string;
+  authorHandle: string;
+  text: string;
+  textKey: string | null;
+  createdAt: string;
+}
+
+export interface BackendCommunityPost {
+  id: string;
+  authorUserId: string | null;
+  authorName: string;
+  authorHandle: string;
+  authorVerified: boolean;
+  authorRoleKey: 'ecosystemTeam' | 'architecture' | 'pioneerMember';
+  content: string;
+  contentKey: string | null;
+  likesCount: number;
+  likedByMe: boolean;
+  sharesCount: number;
+  createdAt: string;
+  comments: BackendCommunityComment[];
+}
+
+export class ApiClientError extends Error {
+  public readonly status: number;
+  public readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = 'ApiClientError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+// Held strictly in JS memory (never persisted in localStorage/sessionStorage)
+let memoryCsrfToken: string | null = null;
+
+export function setMemoryCsrfToken(token: string | null): void {
+  memoryCsrfToken = token;
+}
+
+async function request<T>(
+  path: string,
+  options: {
+    method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+    body?: unknown;
+    timeoutMs?: number;
+  } = {}
+): Promise<T> {
+  const method = options.method ?? 'GET';
+  const timeoutMs = options.timeoutMs ?? 8000;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (method !== 'GET' && memoryCsrfToken) {
+    headers['X-CSRF-Token'] = memoryCsrfToken;
+  }
+
+  try {
+    const response = await fetch(path, {
+      method,
+      headers,
+      credentials: 'include',
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
+    });
+
+    const contentType = response.headers.get('content-type') || '';
+    const isJson = contentType.includes('application/json');
+    const payload = isJson ? ((await response.json()) as Record<string, unknown>) : null;
+
+    if (!response.ok) {
+      const errObj =
+        payload && typeof payload.error === 'object' && payload.error !== null
+          ? (payload.error as { code?: string; message?: string })
+          : null;
+      throw new ApiClientError(
+        response.status,
+        errObj?.code || `HTTP_${response.status}`,
+        errObj?.message || 'Request could not be completed.'
+      );
+    }
+
+    return (payload ?? {}) as T;
+  } catch (err) {
+    if (err instanceof ApiClientError) {
+      throw err;
+    }
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiClientError(408, 'REQUEST_TIMEOUT', 'Backend request timed out.');
+    }
+    throw new ApiClientError(0, 'NETWORK_UNAVAILABLE', 'Backend service is unreachable.');
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export const apiClient = {
+  authTelegram: (initData: string) =>
+    request<BackendAuthResponse>('/api/auth/telegram', {
+      method: 'POST',
+      body: { initData },
+    }),
+
+  getAuthMe: () => request<BackendAuthResponse>('/api/auth/me'),
+
+  logout: () =>
+    request<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+    }),
+
+  getUserMe: () =>
+    request<{
+      user: BackendPublicUser;
+      preferences: BackendPreferences;
+      summary: { xp: number; streakDays: number; actionsCount: number };
+    }>('/api/users/me'),
+
+  updatePreferences: (patch: Partial<AppSettings>) =>
+    request<{ preferences: BackendPreferences }>('/api/users/me/preferences', {
+      method: 'PATCH',
+      body: patch,
+    }),
+
+  getActivity: () => request<{ items: BackendActivityItem[] }>('/api/activity'),
+
+  getRewardsProgress: () =>
+    request<{ progress: BackendRewardProgress }>('/api/rewards/progress'),
+
+  claimDailyBonus: () =>
+    request<{
+      alreadyClaimed: boolean;
+      progress: BackendRewardProgress;
+      activityEvent?: BackendActivityItem;
+    }>('/api/rewards/daily-claim', { method: 'POST' }),
+
+  completeRewardTask: (taskId: string) =>
+    request<{
+      alreadyCompleted: boolean;
+      progress: BackendRewardProgress;
+      activityEvent?: BackendActivityItem;
+    }>(`/api/rewards/tasks/${encodeURIComponent(taskId)}/complete`, { method: 'POST' }),
+
+  getCommunityPosts: () =>
+    request<{ posts: BackendCommunityPost[] }>('/api/community/posts'),
+
+  createCommunityPost: (content: string) =>
+    request<{ post: BackendCommunityPost }>('/api/community/posts', {
+      method: 'POST',
+      body: { content },
+    }),
+
+  togglePostLike: (postId: string) =>
+    request<{ likedByMe: boolean; likesCount: number }>(
+      `/api/community/posts/${encodeURIComponent(postId)}/like`,
+      { method: 'POST' }
+    ),
+
+  addPostComment: (postId: string, text: string) =>
+    request<{ comment: BackendCommunityComment }>(
+      `/api/community/posts/${encodeURIComponent(postId)}/comments`,
+      {
+        method: 'POST',
+        body: { text },
+      }
+    ),
+};

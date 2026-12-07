@@ -1,0 +1,33 @@
+import { hashSecretToken, timingSafeEqualHex } from '../security/session.js';
+import { ForbiddenError, UnauthorizedError } from '../utils/errors.js';
+export function createRequireCsrfMiddleware(config) {
+    const allowedOrigins = new Set(config.appOrigins);
+    return (req, _res, next) => {
+        if (!req.auth) {
+            next(new UnauthorizedError('SESSION_MISSING', 'Authentication required.'));
+            return;
+        }
+        const originHeader = req.headers.origin;
+        if (originHeader) {
+            const hostHeader = req.headers['x-forwarded-host'] || req.headers.host;
+            const sameHostAllowed = typeof hostHeader === 'string' &&
+                (originHeader === `https://${hostHeader}` ||
+                    (config.nodeEnv !== 'production' && originHeader === `http://${hostHeader}`));
+            if (!allowedOrigins.has(originHeader) && !sameHostAllowed) {
+                next(new ForbiddenError('CSRF_ORIGIN_MISMATCH', 'Origin header validation failed.'));
+                return;
+            }
+        }
+        const csrfToken = req.headers['x-csrf-token'];
+        if (typeof csrfToken !== 'string' || csrfToken.length < 20 || csrfToken.length > 256) {
+            next(new ForbiddenError('CSRF_TOKEN_MISSING', 'Missing CSRF protection token.'));
+            return;
+        }
+        const providedHash = hashSecretToken(csrfToken, config.sessionSecret);
+        if (!timingSafeEqualHex(providedHash, req.auth.session.csrfTokenHash)) {
+            next(new ForbiddenError('CSRF_TOKEN_INVALID', 'Invalid CSRF protection token.'));
+            return;
+        }
+        next();
+    };
+}

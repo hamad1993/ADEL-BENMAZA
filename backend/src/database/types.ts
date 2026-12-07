@@ -1,0 +1,232 @@
+export type ThemePreference = 'auto' | 'dark' | 'light';
+export type LanguagePreference = 'en' | 'fr' | 'ar';
+
+export interface UserRecord {
+  id: string;
+  telegramUserId: number;
+  username: string | null;
+  firstName: string;
+  lastName: string | null;
+  languageCode: string | null;
+  isPremium: boolean;
+  role: string;
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt: string;
+}
+
+export interface UserPreferencesRecord {
+  userId: string;
+  theme: ThemePreference;
+  language: LanguagePreference;
+  notificationsEnabled: boolean;
+  soundEnabled: boolean;
+  batterySaver: boolean;
+  hideBalances: boolean;
+  updatedAt: string;
+}
+
+export interface SessionRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  csrfTokenHash: string;
+  userAgent: string | null;
+  ipHash: string | null;
+  expiresAt: string;
+  revokedAt: string | null;
+  createdAt: string;
+  lastSeenAt: string;
+}
+
+export type ActivityEventType = 'receive' | 'send' | 'reward' | 'swap' | 'marketplace';
+
+export interface ActivityEventRecord {
+  id: string;
+  userId: string;
+  eventType: ActivityEventType;
+  titleKey: string;
+  counterparty: string;
+  counterpartyKey: string | null;
+  taskPlatform: string | null;
+  amount: number;
+  symbol: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface AchievementProgressRecord {
+  id: string;
+  titleKey: string;
+  descriptionKey: string;
+  unlocked: boolean;
+  progress: number;
+  target: number;
+  badgeColor: 'gold' | 'purple' | 'emerald' | 'blue';
+}
+
+export interface RewardProgressRecord {
+  userId: string;
+  xp: number;
+  streakDays: number;
+  lastDailyClaimAt: string | null;
+  dailyClaimed: boolean;
+  completedTaskIds: string[];
+  achievements: AchievementProgressRecord[];
+  updatedAt: string;
+}
+
+export interface CommunityCommentRecord {
+  id: string;
+  postId: string;
+  authorUserId: string | null;
+  authorName: string;
+  authorHandle: string;
+  text: string;
+  textKey: string | null;
+  createdAt: string;
+}
+
+export interface CommunityPostRecord {
+  id: string;
+  authorUserId: string | null;
+  authorName: string;
+  authorHandle: string;
+  authorVerified: boolean;
+  authorRoleKey: 'ecosystemTeam' | 'architecture' | 'pioneerMember';
+  content: string;
+  contentKey: string | null;
+  likesCount: number;
+  likedByMe: boolean;
+  sharesCount: number;
+  createdAt: string;
+  comments: CommunityCommentRecord[];
+}
+
+export interface UpsertTelegramUserInput {
+  telegramUserId: number;
+  username: string | null;
+  firstName: string;
+  lastName: string | null;
+  languageCode: string | null;
+  isPremium: boolean;
+}
+
+export interface UpsertTelegramUserResult {
+  user: UserRecord;
+  preferences: UserPreferencesRecord;
+  isNewUser: boolean;
+}
+
+export interface CreateSessionInput {
+  userId: string;
+  tokenHash: string;
+  csrfTokenHash: string;
+  userAgent: string | null;
+  ipHash: string | null;
+  expiresAt: Date;
+}
+
+export interface UpdatePreferencesInput {
+  theme?: ThemePreference;
+  language?: LanguagePreference;
+  notificationsEnabled?: boolean;
+  soundEnabled?: boolean;
+  batterySaver?: boolean;
+  hideBalances?: boolean;
+}
+
+export interface MilevRepository {
+  readonly kind: 'postgres' | 'memory';
+  healthCheck(): Promise<boolean>;
+  upsertTelegramUser(input: UpsertTelegramUserInput): Promise<UpsertTelegramUserResult>;
+  getUserById(userId: string): Promise<UserRecord | null>;
+  createSession(input: CreateSessionInput): Promise<SessionRecord>;
+  findActiveSessionByTokenHash(tokenHash: string): Promise<{
+    session: SessionRecord;
+    user: UserRecord;
+  } | null>;
+  touchSession(sessionId: string): Promise<void>;
+  revokeSession(sessionId: string): Promise<void>;
+  getPreferences(userId: string): Promise<UserPreferencesRecord>;
+  updatePreferences(userId: string, patch: UpdatePreferencesInput): Promise<UserPreferencesRecord>;
+  listActivityForUser(userId: string, limit?: number): Promise<ActivityEventRecord[]>;
+  getRewardProgress(userId: string): Promise<RewardProgressRecord>;
+  claimDailyBonus(userId: string): Promise<{
+    alreadyClaimed: boolean;
+    progress: RewardProgressRecord;
+    activityEvent?: ActivityEventRecord;
+  }>;
+  completeRewardTask(
+    userId: string,
+    taskId: string,
+    rewardAmount: number,
+    platform: string
+  ): Promise<{
+    alreadyCompleted: boolean;
+    progress: RewardProgressRecord;
+    activityEvent?: ActivityEventRecord;
+  }>;
+  listCommunityPosts(viewerUserId: string, limit?: number): Promise<CommunityPostRecord[]>;
+  createCommunityPost(userId: string, content: string): Promise<CommunityPostRecord>;
+  toggleCommunityPostLike(
+    userId: string,
+    postId: string
+  ): Promise<{ likedByMe: boolean; likesCount: number }>;
+  addCommunityPostComment(
+    userId: string,
+    postId: string,
+    text: string
+  ): Promise<CommunityCommentRecord>;
+  close?(): Promise<void>;
+}
+
+export const DEFAULT_ACHIEVEMENTS: AchievementProgressRecord[] = [
+  {
+    id: 'ach-1',
+    titleKey: 'earlyAdopter',
+    descriptionKey: 'earlyAdopterDesc',
+    unlocked: true,
+    progress: 1,
+    target: 1,
+    badgeColor: 'gold',
+  },
+  {
+    id: 'ach-2',
+    titleKey: 'streakMaster',
+    descriptionKey: 'streakMasterDesc',
+    unlocked: true,
+    progress: 5,
+    target: 5,
+    badgeColor: 'purple',
+  },
+  {
+    id: 'ach-3',
+    titleKey: 'socialConnector',
+    descriptionKey: 'socialConnectorDesc',
+    unlocked: false,
+    progress: 2,
+    target: 5,
+    badgeColor: 'emerald',
+  },
+  {
+    id: 'ach-4',
+    titleKey: 'explorer',
+    descriptionKey: 'explorerDesc',
+    unlocked: false,
+    progress: 3,
+    target: 5,
+    badgeColor: 'blue',
+  },
+];
+
+export function isSameUtcDay(isoTimestamp: string | null, referenceDate = new Date()): boolean {
+  if (!isoTimestamp) return false;
+  const date = new Date(isoTimestamp);
+  if (Number.isNaN(date.getTime())) return false;
+  return (
+    date.getUTCFullYear() === referenceDate.getUTCFullYear() &&
+    date.getUTCMonth() === referenceDate.getUTCMonth() &&
+    date.getUTCDate() === referenceDate.getUTCDate()
+  );
+}

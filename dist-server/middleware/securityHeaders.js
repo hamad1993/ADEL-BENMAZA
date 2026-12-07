@@ -1,0 +1,29 @@
+export function createSecurityHeadersMiddleware(config) {
+    return (req, res, next) => {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+        res.setHeader('X-DNS-Prefetch-Control', 'off');
+        res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+        res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+        const isApiRoute = req.path.startsWith('/api');
+        if (isApiRoute) {
+            res.setHeader('Cache-Control', 'no-store');
+            res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+        }
+        else if (config.nodeEnv === 'production') {
+            res.setHeader('Content-Security-Policy', [
+                "default-src 'self'",
+                "script-src 'self' https://telegram.org",
+                "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+                "font-src 'self' https://fonts.gstatic.com",
+                "img-src 'self' data: https:",
+                "connect-src 'self'",
+                "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org",
+            ].join('; '));
+        }
+        if (config.nodeEnv === 'production') {
+            res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+        }
+        next();
+    };
+}

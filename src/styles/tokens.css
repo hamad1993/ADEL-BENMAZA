@@ -1,0 +1,43 @@
+:root {
+  --milev-bg-canvas: #f4f7fc;
+  --milev-bg-surface: #ffffff;
+  --milev-bg-elevated: #eef3fb;
+  --milev-bg-nav: rgba(255, 255, 255, 0.92);
+  --milev-border-subtle: rgba(15, 23, 42, 0.08);
+  --milev-border-strong: rgba(15, 23, 42, 0.14);
+  --milev-text-primary: #0b132b;
+  --milev-text-secondary: #475569;
+  --milev-text-muted: #64748b;
+
+  --milev-electric: #2563eb;
+  --milev-electric-hover: #1d4ed8;
+  --milev-gold: #d97706;
+  --milev-gold-bright: #f59e0b;
+  --milev-emerald: #059669;
+  --milev-purple: #7c3aed;
+  --milev-orange: #ea580c;
+
+  --tg-viewport-height: 100dvh;
+  --tg-safe-top: env(safe-area-inset-top, 0px);
+  --tg-safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.dark {
+  --milev-bg-canvas: #060d1e;
+  --milev-bg-surface: #0d1833;
+  --milev-bg-elevated: #132247;
+  --milev-bg-nav: rgba(9, 17, 38, 0.92);
+  --milev-border-subtle: rgba(148, 163, 184, 0.12);
+  --milev-border-strong: rgba(148, 163, 184, 0.22);
+  --milev-text-primary: #f8fafc;
+  --milev-text-secondary: #cbd5e1;
+  --milev-text-muted: #94a3b8;
+
+  --milev-electric: #3b82f6;
+  --milev-electric-hover: #2563eb;
+  --milev-gold: #eab308;
+  --milev-gold-bright: #facc15;
+  --milev-emerald: #10b981;
+  --milev-purple: #8b5cf6;
+  --milev-orange: #f97316;
+}
