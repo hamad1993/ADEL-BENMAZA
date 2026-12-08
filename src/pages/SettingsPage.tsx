@@ -2,22 +2,29 @@ import React from 'react';
 import {
   BatteryCharging,
   Bell,
+  ExternalLink,
   EyeOff,
   Globe,
   Monitor,
   Moon,
   RotateCcw,
+  Send,
+  Smartphone,
   Sun,
   Volume2,
 } from 'lucide-react';
+import { PWAInstallButton } from '../components/ui/PWAInstallPrompt';
 import { ScreenHeader } from '../components/ui/ScreenHeader';
 import { useApp } from '../contexts/AppContext';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useTranslation } from '../hooks/useTranslation';
 import { LANGUAGE_OPTIONS } from '../localization';
 import type { ThemePreference } from '../types';
 
 export const SettingsPage: React.FC = () => {
-  const { settings, setTheme, setLanguage, toggleSetting, resetDemoState } = useApp();
+  const { settings, setTheme, setLanguage, toggleSetting, resetDemoState, telegramChannelUrl } =
+    useApp();
+  const { isInstallable, isInstalled, isIOS } = usePWAInstall();
   const { t } = useTranslation();
 
   const themes: {
@@ -147,6 +154,57 @@ export const SettingsPage: React.FC = () => {
             onToggle={() => toggleSetting('hideBalances')}
           />
         </section>
+
+        {/* PWA Install & Official Telegram Channel */}
+        {(isInstalled || isInstallable || isIOS || telegramChannelUrl) && (
+          <section className="rounded-3xl bg-white dark:bg-[#0D1833] border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+            {(isInstalled || isInstallable || isIOS) && (
+              <div className="p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <div className="w-9 h-9 rounded-xl bg-blue-500/12 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                    <Smartphone className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-slate-900 dark:text-white">
+                      {t.settings.appInstallTitle}
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      {t.settings.appInstallDesc}
+                    </p>
+                  </div>
+                </div>
+                <PWAInstallButton variant="settings" />
+              </div>
+            )}
+
+            {telegramChannelUrl && (
+              <div className="p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <div className="w-9 h-9 rounded-xl bg-sky-500/12 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+                    <Send className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium text-slate-900 dark:text-white">
+                      {t.settings.telegramChannelTitle}
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                      {t.settings.telegramChannelDesc}
+                    </p>
+                  </div>
+                </div>
+                <a
+                  href={telegramChannelUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[44px] px-4 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  <span>{t.settings.openChannel}</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            )}
+          </section>
+        )}
 
         {/* Reset Demo State */}
         <button

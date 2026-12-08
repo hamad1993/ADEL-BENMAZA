@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { OfflineIndicator } from '../components/ui/PWAInstallPrompt';
 import { useApp } from '../contexts/AppContext';
 import { BottomNav } from '../navigation/BottomNav';
 import { DesktopSidebar } from '../navigation/DesktopSidebar';
@@ -26,6 +27,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
       <DesktopSidebar />
 
       <div className="flex-1 min-w-0 flex flex-col">
+        <OfflineIndicator />
         {showDemoBanner && (
           <div
             role="status"

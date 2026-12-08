@@ -18,7 +18,15 @@ const updateUserRoleSchema = z
     role: z.enum(['pioneer', 'admin']),
 })
     .strict();
-const uuidParamSchema = z.string().uuid();
+const issueRecoveryCodeSchema = z
+    .object({
+    targetUserIdOrTelegramId: z.string().trim().min(1).max(128),
+})
+    .strict();
+const userIdParamSchema = z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9_-]{3,128}$/);
 export function createAdminRouter(deps) {
     const router = Router();
     router.get('/config', deps.requireAuth, deps.requireAdmin, async (_req, res, next) => {
@@ -51,13 +59,31 @@ export function createAdminRouter(deps) {
             if (!deps.repo.updateUserRole) {
                 throw new NotFoundError('FEATURE_UNAVAILABLE', 'User role management is not supported on this store.');
             }
-            const parsedId = uuidParamSchema.safeParse(req.params.userId);
+            const parsedId = userIdParamSchema.safeParse(req.params.userId);
             if (!parsedId.success) {
                 throw new BadRequestError('INVALID_USER_ID', 'Invalid target user identifier.');
             }
             const { role } = req.body;
             const updatedUser = await deps.repo.updateUserRole(req.auth.user.id, parsedId.data, role);
+            if (updatedUser.firebaseUid && deps.onRoleUpdated) {
+                await deps.onRoleUpdated(updatedUser.firebaseUid, role).catch(() => {
+                    // Do not fail DB role persistence if Firebase custom claim sync fails transiently
+                });
+            }
             res.status(200).json({ user: updatedUser });
+        }
+        catch (err) {
+            next(err);
+        }
+    });
+    router.post('/legacy-recovery-codes', deps.requireAuth, deps.requireAdmin, deps.requireCsrf, validateBody(issueRecoveryCodeSchema), async (req, res, next) => {
+        try {
+            if (!deps.repo.issueLegacyRecoveryCode) {
+                throw new NotFoundError('FEATURE_UNAVAILABLE', 'Legacy recovery code issuance is not supported on this store.');
+            }
+            const { targetUserIdOrTelegramId } = req.body;
+            const issued = await deps.repo.issueLegacyRecoveryCode(req.auth.user.id, targetUserIdOrTelegramId);
+            res.status(201).json(issued);
         }
         catch (err) {
             next(err);

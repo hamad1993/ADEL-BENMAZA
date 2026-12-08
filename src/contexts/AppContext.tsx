@@ -1,15 +1,38 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { User as FirebaseUser } from 'firebase/auth';
 import { BRAND_ASSETS } from '../assets/brandAssets';
 import { dictionaries, getDirection } from '../localization';
 import type { TranslationSchema } from '../localization/en';
 import {
   apiClient,
   ApiClientError,
+  setIdTokenProvider,
   setMemoryCsrfToken,
   type BackendActivityItem,
   type BackendAuthResponse,
   type BackendCommunityPost,
 } from '../services/apiClient';
+import {
+  buildVerifiedTelegramAuth,
+  resolveDevDemoTransition,
+  resolveFirebaseSessionSync,
+  resolveInitialSessionRestore,
+  resolveTelegramSignIn,
+} from '../services/authState';
+import {
+  getCurrentFirebaseIdToken,
+  mapFirebaseAuthError,
+  refreshCurrentFirebaseUser,
+  registerWithEmailFirebase,
+  resendVerificationEmailFirebase,
+  resolveGoogleRedirectResult,
+  resolveTelegramChannelUrl,
+  sendPasswordResetFirebase,
+  signInWithEmailFirebase,
+  signInWithGoogleFirebase,
+  signOutFirebase,
+  subscribeFirebaseIdToken,
+} from '../services/firebase';
 import {
   INITIAL_ACHIEVEMENTS,
   INITIAL_ASSETS,
@@ -19,11 +42,6 @@ import {
   INITIAL_TASKS,
   INITIAL_TRANSACTIONS,
 } from '../services/mockData';
-import {
-  resolveDevDemoTransition,
-  resolveInitialSessionRestore,
-  resolveTelegramSignIn,
-} from '../services/authState';
 import {
   applyTelegramChromeColors,
   getTelegramAuthContext,
@@ -139,8 +157,26 @@ interface AppContextValue {
   resetDemoState: () => void;
 
   telegramAuth: TelegramAuthState;
+  firebaseUser: FirebaseUser | null;
+  telegramChannelUrl: string | null;
   backendAuthStatus: BackendAuthStatus;
   backendError: string | null;
+
+  signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  registerWithEmail: (
+    email: string,
+    password: string,
+    displayName?: string
+  ) => Promise<{ verificationSent: boolean }>;
+  resendVerificationEmail: () => Promise<void>;
+  refreshEmailVerification: () => Promise<boolean>;
+  sendPasswordReset: (email: string) => Promise<void>;
+  linkLegacyAccount: (payload: {
+    recoveryCode?: string;
+    telegramInitData?: string;
+  }) => Promise<{ linked: boolean; alreadyLinked: boolean; milevBalance: number }>;
+
   authenticateWithTelegram: () => Promise<void>;
   retryBackendAuth: () => Promise<void>;
   enterDevDemoMode: () => void;
@@ -157,12 +193,21 @@ interface AppContextValue {
   unreadNotificationsCount: number;
   dailyClaimed: boolean;
   xp: number;
+  referralCode: string;
+  referredByUserId: string | null;
+  totalReferrals: number;
 
   toastMessage: string | null;
   showToast: (msg: string, isAlert?: boolean) => void;
 
   claimDailyBonus: () => void;
   completeTask: (taskId: string) => void;
+  applyReferralCode: (code: string) => Promise<{ ok: boolean; alreadyApplied?: boolean; error?: string }>;
+  sendMilevTransfer: (
+    symbol: string,
+    recipient: string,
+    amount: number
+  ) => Promise<{ ok: boolean; error?: string }>;
   simulateSend: (symbol: string, recipient: string, amount: number) => boolean;
   simulateSwap: (fromSymbol: string, toSymbol: string, fromAmount: number, toAmount: number) => void;
   simulateMarketplaceOrder: (itemTitle: string, priceMilev: number) => boolean;
@@ -180,6 +225,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [routeStack, setRouteStack] = useState<AppRoute[]>(['home']);
   const [systemScheme, setSystemScheme] = useState<ResolvedTheme>(() => getTelegramColorScheme());
   const [telegramAuth, setTelegramAuth] = useState<TelegramAuthState>(() => getTelegramAuthContext());
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [backendAuthStatus, setBackendAuthStatus] = useState<BackendAuthStatus>('loading');
   const [backendError, setBackendError] = useState<string | null>(null);
 
@@ -192,11 +238,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [notifications, setNotifications] = useState<AppNotification[]>(INITIAL_NOTIFICATIONS);
   const [dailyClaimed, setDailyClaimed] = useState(false);
   const [xp, setXp] = useState(320);
+  const [referralCode, setReferralCode] = useState('MILEV-PIONEER-24');
+  const [referredByUserId, setReferredByUserId] = useState<string | null>(null);
+  const [totalReferrals, setTotalReferrals] = useState(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [pendingWalletAction, setPendingWalletAction] = useState<'send' | 'receive' | null>(null);
   const [pendingExploreSection, setPendingExploreSection] = useState<'modules' | 'roadmap' | null>(
     null
   );
+
+  const backendAuthStatusRef = useRef<BackendAuthStatus>(backendAuthStatus);
+  backendAuthStatusRef.current = backendAuthStatus;
+  const languageRef = useRef<Language>(settings.language);
+  languageRef.current = settings.language;
+
+  const telegramChannelUrl = useMemo(() => resolveTelegramChannelUrl(), []);
 
   const route = routeStack[routeStack.length - 1] ?? 'home';
   const isSubRoute = !MAIN_TABS.includes(route as MainTab);
@@ -229,59 +285,132 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
-  const applyAuthenticatedState = useCallback(async (auth: BackendAuthResponse) => {
-    setMemoryCsrfToken(auth.csrfToken);
-
-    const fullName = [auth.user.firstName, auth.user.lastName].filter(Boolean).join(' ');
-    setTelegramAuth({
-      isInsideTelegram: true,
-      isServerVerified: true,
-      verificationMode: 'server_verified',
-      rawInitDataPresent: Boolean(getTelegramWebApp()?.initData),
-      displayUser: {
-        displayName: fullName || 'MILEV Pioneer',
-        handle: auth.user.username ? `@${auth.user.username}` : `tg_${auth.user.telegramUserId}`,
-        isPremiumDemo: auth.user.isPremium,
-        sourceLabelKey: 'telegramSource',
-      },
-    });
-
-    setSettings({
-      theme: auth.preferences.theme,
-      language: auth.preferences.language,
-      notificationsEnabled: auth.preferences.notificationsEnabled,
-      soundEnabled: auth.preferences.soundEnabled,
-      batterySaver: auth.preferences.batterySaver,
-      hideBalances: auth.preferences.hideBalances,
-    });
-
-    const [activityRes, rewardsRes, communityRes] = await Promise.all([
-      apiClient.getActivity(),
-      apiClient.getRewardsProgress(),
-      apiClient.getCommunityPosts(),
-    ]);
-
-    setTransactions(activityRes.items.map(mapActivityItem));
-    setXp(rewardsRes.progress.xp);
-    setDailyClaimed(rewardsRes.progress.dailyClaimed);
-    setTasks(
-      INITIAL_TASKS.map((task) => ({
-        ...task,
-        completed: rewardsRes.progress.completedTaskIds.includes(task.id),
-      }))
+  const updateAuthoritativeMilevBalance = useCallback((balanceAmount: number) => {
+    setAssets((prev) =>
+      prev.map((a) =>
+        a.symbol === 'MILEV' ? { ...a, demoBalance: Number(balanceAmount.toFixed(2)) } : a
+      )
     );
-    if (rewardsRes.progress.achievements.length > 0) {
-      setAchievements(rewardsRes.progress.achievements);
-    }
-    if (communityRes.posts.length > 0) {
-      setPosts(communityRes.posts.map(mapCommunityPost));
-    }
-
-    setBackendAuthStatus('authenticated');
-    setBackendError(null);
   }, []);
 
-  const hydrateBackendSession = useCallback(async () => {
+  const applyAuthenticatedState = useCallback(
+    async (auth: BackendAuthResponse) => {
+      setMemoryCsrfToken(auth.csrfToken);
+      setTelegramAuth(
+        buildVerifiedTelegramAuth(auth, Boolean(getTelegramWebApp()?.initData))
+      );
+
+      setSettings({
+        theme: auth.preferences.theme,
+        language: auth.preferences.language,
+        notificationsEnabled: auth.preferences.notificationsEnabled,
+        soundEnabled: auth.preferences.soundEnabled,
+        batterySaver: auth.preferences.batterySaver,
+        hideBalances: auth.preferences.hideBalances,
+      });
+
+      const [userMeRes, activityRes, rewardsRes, communityRes, referralsRes, notificationsRes] =
+        await Promise.all([
+          apiClient.getUserMe().catch(() => null),
+          apiClient.getActivity(),
+          apiClient.getRewardsProgress(),
+          apiClient.getCommunityPosts(),
+          apiClient.getReferralSummary().catch(() => null),
+          apiClient.getNotifications().catch(() => null),
+        ]);
+
+      const authoritativeBalance =
+        userMeRes?.summary?.milevBalance ?? auth.summary?.milevBalance;
+      if (typeof authoritativeBalance === 'number') {
+        updateAuthoritativeMilevBalance(authoritativeBalance);
+      }
+
+      if (referralsRes?.summary) {
+        setReferralCode(referralsRes.summary.referralCode);
+        setReferredByUserId(referralsRes.summary.referredByUserId);
+        setTotalReferrals(referralsRes.summary.totalReferrals);
+      } else if (userMeRes?.summary?.referralCode) {
+        setReferralCode(userMeRes.summary.referralCode);
+      }
+
+      setTransactions(activityRes.items.map(mapActivityItem));
+      setXp(rewardsRes.progress.xp);
+      setDailyClaimed(rewardsRes.progress.dailyClaimed);
+      setTasks(
+        INITIAL_TASKS.map((task) => ({
+          ...task,
+          completed: rewardsRes.progress.completedTaskIds.includes(task.id),
+        }))
+      );
+      if (rewardsRes.progress.achievements.length > 0) {
+        setAchievements(rewardsRes.progress.achievements);
+      }
+      if (communityRes.posts.length > 0) {
+        setPosts(communityRes.posts.map(mapCommunityPost));
+      }
+      if (notificationsRes?.items) {
+        setNotifications(
+          notificationsRes.items.map((item) => ({
+            id: item.id,
+            titleKey: item.titleKey,
+            bodyKey: item.bodyKey,
+            timestampKey: item.createdAt,
+            read: item.read,
+            category: item.category,
+          }))
+        );
+      }
+
+      setBackendAuthStatus('authenticated');
+      setBackendError(null);
+    },
+    [updateAuthoritativeMilevBalance]
+  );
+
+  const syncSignedInFirebaseUser = useCallback(
+    async (user: FirebaseUser) => {
+      setBackendAuthStatus('loading');
+      setBackendError(null);
+
+      const syncResult = await resolveFirebaseSessionSync(
+        { syncFirebaseSession: apiClient.syncFirebaseSession },
+        {
+          emailVerified: user.emailVerified,
+          providerId: user.providerData[0]?.providerId ?? null,
+        },
+        getTelegramAuthContext()
+      );
+
+      if (syncResult.status === 'email_unverified') {
+        setMemoryCsrfToken(null);
+        setBackendAuthStatus('email_unverified');
+        setBackendError(null);
+        return;
+      }
+
+      if (syncResult.status === 'authenticated' && syncResult.auth) {
+        try {
+          await applyAuthenticatedState(syncResult.auth);
+          return;
+        } catch (loadErr) {
+          setMemoryCsrfToken(null);
+          setBackendAuthStatus('error');
+          setBackendError(
+            loadErr instanceof Error ? loadErr.message : 'Failed to load user workspace.'
+          );
+          return;
+        }
+      }
+
+      setMemoryCsrfToken(null);
+      setTelegramAuth(syncResult.telegramAuth);
+      setBackendAuthStatus(syncResult.status);
+      setBackendError(syncResult.error);
+    },
+    [applyAuthenticatedState]
+  );
+
+  const hydrateLegacyOrUnauthenticated = useCallback(async () => {
     setBackendAuthStatus('loading');
     setBackendError(null);
 
@@ -308,6 +437,123 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setBackendAuthStatus(restored.status);
     setBackendError(restored.error);
   }, [applyAuthenticatedState]);
+
+  const retryBackendAuth = useCallback(async () => {
+    if (firebaseUser) {
+      await syncSignedInFirebaseUser(firebaseUser);
+      return;
+    }
+    await hydrateLegacyOrUnauthenticated();
+  }, [firebaseUser, syncSignedInFirebaseUser, hydrateLegacyOrUnauthenticated]);
+
+  const signInWithGoogle = useCallback(async () => {
+    setBackendError(null);
+    try {
+      const result = await signInWithGoogleFirebase();
+      if (result.user) {
+        setFirebaseUser(result.user);
+        await syncSignedInFirebaseUser(result.user);
+      }
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err, languageRef.current);
+      setBackendError(msg);
+      throw new Error(msg);
+    }
+  }, [syncSignedInFirebaseUser]);
+
+  const signInWithEmail = useCallback(
+    async (email: string, password: string) => {
+      setBackendError(null);
+      try {
+        const user = await signInWithEmailFirebase(email, password);
+        setFirebaseUser(user);
+        await syncSignedInFirebaseUser(user);
+      } catch (err) {
+        const msg = mapFirebaseAuthError(err, languageRef.current);
+        setBackendError(msg);
+        throw new Error(msg);
+      }
+    },
+    [syncSignedInFirebaseUser]
+  );
+
+  const registerWithEmail = useCallback(
+    async (email: string, password: string, displayName?: string) => {
+      setBackendError(null);
+      try {
+        const result = await registerWithEmailFirebase(email, password, displayName);
+        setFirebaseUser(result.user);
+        await syncSignedInFirebaseUser(result.user);
+        return { verificationSent: result.verificationSent };
+      } catch (err) {
+        const msg = mapFirebaseAuthError(err, languageRef.current);
+        setBackendError(msg);
+        throw new Error(msg);
+      }
+    },
+    [syncSignedInFirebaseUser]
+  );
+
+  const resendVerificationEmail = useCallback(async () => {
+    try {
+      await resendVerificationEmailFirebase();
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err, languageRef.current);
+      throw new Error(msg);
+    }
+  }, []);
+
+  const refreshEmailVerification = useCallback(async (): Promise<boolean> => {
+    const refreshed = await refreshCurrentFirebaseUser();
+    if (!refreshed) return false;
+    setFirebaseUser(refreshed);
+    if (refreshed.emailVerified) {
+      await syncSignedInFirebaseUser(refreshed);
+      return true;
+    }
+    return false;
+  }, [syncSignedInFirebaseUser]);
+
+  const sendPasswordReset = useCallback(async (email: string) => {
+    try {
+      await sendPasswordResetFirebase(email);
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err, languageRef.current);
+      throw new Error(msg);
+    }
+  }, []);
+
+  const linkLegacyAccount = useCallback(
+    async (payload: { recoveryCode?: string; telegramInitData?: string }) => {
+      const result = await apiClient.linkLegacyAccount(payload);
+      updateAuthoritativeMilevBalance(result.milevBalance);
+      const [activityRes, rewardsRes] = await Promise.all([
+        apiClient.getActivity().catch(() => null),
+        apiClient.getRewardsProgress().catch(() => null),
+      ]);
+      if (activityRes?.items) {
+        setTransactions(activityRes.items.map(mapActivityItem));
+      }
+      if (rewardsRes?.progress) {
+        setXp(rewardsRes.progress.xp);
+        setDailyClaimed(rewardsRes.progress.dailyClaimed);
+      }
+      setTelegramAuth((prev) => ({
+        ...prev,
+        displayUser: {
+          ...prev.displayUser,
+          telegramLinked: Boolean(result.user.telegramUserId),
+          legacyLinkedAt: result.user.legacyLinkedAt,
+        },
+      }));
+      return {
+        linked: result.linked,
+        alreadyLinked: result.alreadyLinked,
+        milevBalance: result.milevBalance,
+      };
+    },
+    [updateAuthoritativeMilevBalance]
+  );
 
   const authenticateWithTelegram = useCallback(async () => {
     const wa = getTelegramWebApp();
@@ -367,10 +613,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  // Initialize Telegram SDK, viewport listeners, and backend session
+  // Register Firebase Bearer token provider & subscribe to Firebase Auth lifecycle
+  useEffect(() => {
+    setIdTokenProvider((forceRefresh) => getCurrentFirebaseIdToken(Boolean(forceRefresh)));
+
+    let cancelled = false;
+    void resolveGoogleRedirectResult();
+
+    const unsubscribe = subscribeFirebaseIdToken((fbUser) => {
+      if (cancelled) return;
+      setFirebaseUser(fbUser);
+
+      if (fbUser) {
+        void syncSignedInFirebaseUser(fbUser);
+      } else if (backendAuthStatusRef.current !== 'dev_demo_fallback') {
+        void hydrateLegacyOrUnauthenticated();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+      setIdTokenProvider(null);
+    };
+  }, [syncSignedInFirebaseUser, hydrateLegacyOrUnauthenticated]);
+
+  // Initialize Telegram SDK display helpers (viewport/theme chrome only when inside Telegram)
   useEffect(() => {
     initTelegramWebApp();
-    void hydrateBackendSession();
 
     const wa = getTelegramWebApp();
     const handleViewport = () => syncTelegramViewportVars();
@@ -394,7 +664,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.removeEventListener('resize', handleViewport);
       mediaQuery?.removeEventListener?.('change', handleMedia);
     };
-  }, [hydrateBackendSession]);
+  }, []);
 
   // Synchronize browser history & Android system back button with routeStack
   useEffect(() => {
@@ -533,6 +803,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         showToast(expiredMsg, true);
         return;
       }
+      if (err instanceof ApiClientError && err.message) {
+        showToast(err.message, true);
+        return;
+      }
       showToast(dictionaries[settings.language].common.errorSimulated);
     },
     [settings.language, showToast]
@@ -582,8 +856,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       await apiClient.logout();
     } catch {
-      // Clear client session state even if server call fails
+      // Non-fatal logout API error
     }
+    try {
+      await signOutFirebase();
+    } catch {
+      // Non-fatal Firebase signOut error
+    }
+    setFirebaseUser(null);
     setMemoryCsrfToken(null);
     setTelegramAuth(getTelegramAuthContext());
     setBackendError(null);
@@ -713,6 +993,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [tasks, backendAuthStatus, creditDemoMilev, settings.soundEnabled, handleApiError]
   );
 
+  const applyReferralCode = useCallback(
+    async (code: string): Promise<{ ok: boolean; alreadyApplied?: boolean; error?: string }> => {
+      const trimmed = code.trim();
+      if (!trimmed) {
+        return { ok: false, error: 'Referral code is required.' };
+      }
+
+      if (backendAuthStatus !== 'authenticated') {
+        return { ok: false, error: 'Sign in with a verified account to apply referral codes.' };
+      }
+
+      try {
+        const res = await apiClient.applyReferralCode(trimmed);
+        updateAuthoritativeMilevBalance(res.balance.milevBalance);
+        setXp(res.progress.xp);
+        setReferredByUserId(res.referral.referrerUserId);
+        triggerHaptic('success');
+        if (settings.soundEnabled) playInteractionSound('success');
+        return { ok: true, alreadyApplied: res.alreadyApplied };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to apply referral code.';
+        return { ok: false, error: message };
+      }
+    },
+    [backendAuthStatus, settings.soundEnabled, updateAuthoritativeMilevBalance]
+  );
+
   const simulateSend = useCallback(
     (symbol: string, recipient: string, amount: number) => {
       const asset = assets.find((a) => a.symbol === symbol);
@@ -742,6 +1049,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return true;
     },
     [assets, settings.soundEnabled]
+  );
+
+  const sendMilevTransfer = useCallback(
+    async (
+      symbol: string,
+      recipient: string,
+      amount: number
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (backendAuthStatus === 'authenticated' && symbol === 'MILEV') {
+        try {
+          const cleanRecipient = recipient.trim();
+          const idempotencyKey =
+            typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+              ? crypto.randomUUID()
+              : `tx-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+          const res = await apiClient.transferMilev({
+            recipient: cleanRecipient,
+            amount,
+            idempotencyKey,
+          });
+          updateAuthoritativeMilevBalance(res.balance.milevBalance);
+          if (res.senderEvent) {
+            setTransactions((prev) => [mapActivityItem(res.senderEvent), ...prev]);
+          }
+          triggerHaptic('success');
+          if (settings.soundEnabled) playInteractionSound('success');
+          return { ok: true };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : dictionaries[settings.language].wallet.invalidAmount,
+          };
+        }
+      }
+
+      const ok = simulateSend(symbol, recipient, amount);
+      return ok ? { ok: true } : { ok: false, error: dictionaries[settings.language].wallet.invalidAmount };
+    },
+    [
+      backendAuthStatus,
+      settings.language,
+      settings.soundEnabled,
+      simulateSend,
+      updateAuthoritativeMilevBalance,
+    ]
   );
 
   const simulateSwap = useCallback(
@@ -945,7 +1298,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const markAllNotificationsRead = useCallback(() => {
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-  }, []);
+    if (backendAuthStatus === 'authenticated') {
+      void apiClient.markAllNotificationsRead().catch(handleApiError);
+    }
+  }, [backendAuthStatus, handleApiError]);
 
   const unreadNotificationsCount = useMemo(
     () => (settings.notificationsEnabled ? notifications.filter((n) => !n.read).length : 0),
@@ -971,10 +1327,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     toggleSetting,
     resetDemoState,
     telegramAuth,
+    firebaseUser,
+    telegramChannelUrl,
     backendAuthStatus,
     backendError,
+    signInWithGoogle,
+    signInWithEmail,
+    registerWithEmail,
+    resendVerificationEmail,
+    refreshEmailVerification,
+    sendPasswordReset,
+    linkLegacyAccount,
     authenticateWithTelegram,
-    retryBackendAuth: hydrateBackendSession,
+    retryBackendAuth,
     enterDevDemoMode,
     exitDevDemoMode,
     logoutSession,
@@ -988,10 +1353,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     unreadNotificationsCount,
     dailyClaimed,
     xp,
+    referralCode,
+    referredByUserId,
+    totalReferrals,
     toastMessage,
     showToast,
     claimDailyBonus,
     completeTask,
+    applyReferralCode,
+    sendMilevTransfer,
     simulateSend,
     simulateSwap,
     simulateMarketplaceOrder,

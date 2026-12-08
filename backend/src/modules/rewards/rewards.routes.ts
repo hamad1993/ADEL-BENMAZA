@@ -15,9 +15,12 @@ const taskIdSchema = z.string().trim().min(1).max(32);
 export function createRewardsRouter(deps: {
   repo: MilevRepository;
   requireAuth: RequestHandler;
+  requireVerifiedEmail?: RequestHandler;
   requireCsrf: RequestHandler;
 }): Router {
   const router = Router();
+  const verifiedEmailMiddleware: RequestHandler =
+    deps.requireVerifiedEmail ?? ((_req, _res, next) => next());
 
   router.get('/progress', deps.requireAuth, async (req, res, next) => {
     try {
@@ -29,19 +32,26 @@ export function createRewardsRouter(deps: {
     }
   });
 
-  router.post('/daily-claim', deps.requireAuth, deps.requireCsrf, async (req, res, next) => {
-    try {
-      const userId = req.auth!.user.id;
-      const result = await deps.repo.claimDailyBonus(userId);
-      res.status(200).json(result);
-    } catch (err) {
-      next(err);
+  router.post(
+    '/daily-claim',
+    deps.requireAuth,
+    verifiedEmailMiddleware,
+    deps.requireCsrf,
+    async (req, res, next) => {
+      try {
+        const userId = req.auth!.user.id;
+        const result = await deps.repo.claimDailyBonus(userId);
+        res.status(200).json(result);
+      } catch (err) {
+        next(err);
+      }
     }
-  });
+  );
 
   router.post(
     '/tasks/:taskId/complete',
     deps.requireAuth,
+    verifiedEmailMiddleware,
     deps.requireCsrf,
     async (req, res, next) => {
       try {
@@ -71,3 +81,4 @@ export function createRewardsRouter(deps: {
 
   return router;
 }
+

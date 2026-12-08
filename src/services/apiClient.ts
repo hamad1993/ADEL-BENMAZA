@@ -2,7 +2,13 @@ import type { AppSettings, Language, ThemePreference } from '../types';
 
 export interface BackendPublicUser {
   id: string;
-  telegramUserId: number;
+  firebaseUid: string | null;
+  telegramUserId: string | null;
+  email: string | null;
+  emailVerified: boolean | null;
+  authProvider: string;
+  photoUrl: string | null;
+  legacyLinkedAt: string | null;
   username: string | null;
   firstName: string;
   lastName: string | null;
@@ -25,9 +31,17 @@ export interface BackendPreferences {
 
 export interface BackendAuthResponse {
   verificationMode: 'server_verified';
+  authMethod?: 'firebase' | 'cookie_session';
+  emailVerified?: boolean;
   user: BackendPublicUser;
   preferences: BackendPreferences;
-  csrfToken: string;
+  csrfToken: string | null;
+  summary?: {
+    xp: number;
+    streakDays: number;
+    milevBalance?: number;
+    referralCode?: string;
+  };
 }
 
 export interface BackendActivityItem {
@@ -102,7 +116,8 @@ export class ApiClientError extends Error {
   }
 }
 
-export const DEFAULT_PRODUCTION_API_BASE_URL = 'https://milev.onrender.com';
+// Unified Vercel deployment hosts both SPA and /api/* Serverless Functions on same origin
+export const DEFAULT_PRODUCTION_API_BASE_URL = '';
 
 export function resolveApiBaseUrl(env?: {
   VITE_API_BASE_URL?: string;
@@ -149,9 +164,16 @@ export function buildApiUrl(path: string, baseUrl: string = resolveApiBaseUrl())
 
 // Held strictly in JS memory (never persisted in localStorage/sessionStorage)
 let memoryCsrfToken: string | null = null;
+let idTokenProvider: ((forceRefresh?: boolean) => Promise<string | null>) | null = null;
 
 export function setMemoryCsrfToken(token: string | null): void {
   memoryCsrfToken = token;
+}
+
+export function setIdTokenProvider(
+  provider: ((forceRefresh?: boolean) => Promise<string | null>) | null
+): void {
+  idTokenProvider = provider;
 }
 
 async function request<T>(
@@ -160,6 +182,7 @@ async function request<T>(
     method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
     body?: unknown;
     timeoutMs?: number;
+    retriedAuth?: boolean;
   } = {}
 ): Promise<T> {
   const method = options.method ?? 'GET';
@@ -174,6 +197,12 @@ async function request<T>(
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
+  if (idTokenProvider) {
+    const idToken = await idTokenProvider(Boolean(options.retriedAuth));
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+  }
   if (method !== 'GET' && memoryCsrfToken) {
     headers['X-CSRF-Token'] = memoryCsrfToken;
   }
@@ -186,6 +215,14 @@ async function request<T>(
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       signal: controller.signal,
     });
+
+    if (response.status === 401 && !options.retriedAuth && idTokenProvider) {
+      const refreshedToken = await idTokenProvider(true);
+      if (refreshedToken) {
+        window.clearTimeout(timer);
+        return await request<T>(path, { ...options, retriedAuth: true });
+      }
+    }
 
     const contentType = response.headers.get('content-type') || '';
     const isJson = contentType.includes('application/json');
@@ -218,6 +255,23 @@ async function request<T>(
 }
 
 export const apiClient = {
+  syncFirebaseSession: () =>
+    request<BackendAuthResponse>('/api/auth/session', {
+      method: 'POST',
+    }),
+
+  linkLegacyAccount: (payload: { recoveryCode?: string; telegramInitData?: string }) =>
+    request<{
+      linked: boolean;
+      alreadyLinked: boolean;
+      user: BackendPublicUser;
+      preferences: BackendPreferences;
+      milevBalance: number;
+    }>('/api/auth/link-legacy', {
+      method: 'POST',
+      body: payload,
+    }),
+
   authTelegram: (initData: string) =>
     request<BackendAuthResponse>('/api/auth/telegram', {
       method: 'POST',

@@ -10,7 +10,7 @@ export const NotificationsPage: React.FC = () => {
   const { t, formatTime } = useTranslation();
 
   const getIcon = (cat: string) => {
-    if (cat === 'reward') return <Gift className="w-4 h-4 text-purple-500" />;
+    if (cat === 'reward' || cat === 'referral') return <Gift className="w-4 h-4 text-purple-500" />;
     if (cat === 'community') return <Users className="w-4 h-4 text-orange-500" />;
     return <Bell className="w-4 h-4 text-blue-500" />;
   };
@@ -57,14 +57,16 @@ export const NotificationsPage: React.FC = () => {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                          {t.notifications.items[n.titleKey as keyof typeof t.notifications.items]}
+                          {t.notifications.items[n.titleKey as keyof typeof t.notifications.items] ??
+                            n.titleKey}
                         </span>
                         <span className="text-xs text-slate-500 dark:text-slate-400 shrink-0">
                           {formatTime(n.timestampKey)}
                         </span>
                       </div>
                       <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
-                        {t.notifications.items[n.bodyKey as keyof typeof t.notifications.items]}
+                        {t.notifications.items[n.bodyKey as keyof typeof t.notifications.items] ??
+                          n.bodyKey}
                       </p>
                     </div>
                   </div>

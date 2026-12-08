@@ -56,7 +56,13 @@ const SAMPLE_AUTH_RESPONSE: BackendAuthResponse = {
   verificationMode: 'server_verified',
   user: {
     id: 'user-uuid-1',
-    telegramUserId: 987654321,
+    firebaseUid: null,
+    telegramUserId: '987654321',
+    email: null,
+    emailVerified: null,
+    authProvider: 'telegram',
+    photoUrl: null,
+    legacyLinkedAt: null,
     username: 'mourad_tg',
     firstName: 'Mourad',
     lastName: 'Benmaza',
@@ -251,7 +257,7 @@ test('End-to-end session restoration handles first-time user creation, returning
       headers: {
         'Content-Type': 'application/json',
         Cookie: cookieHeader,
-        'X-CSRF-Token': signInBody.csrfToken,
+        'X-CSRF-Token': signInBody.csrfToken ?? '',
       },
       body: JSON.stringify({ language: 'ar', theme: 'light' }),
     });
@@ -272,7 +278,7 @@ test('End-to-end session restoration handles first-time user creation, returning
       method: 'POST',
       headers: {
         Cookie: cookieHeader,
-        'X-CSRF-Token': restoredBody.csrfToken,
+        'X-CSRF-Token': restoredBody.csrfToken ?? '',
       },
     });
     assert.equal(logoutRes.status, 200);
@@ -300,16 +306,20 @@ test('End-to-end session restoration handles first-time user creation, returning
   }
 });
 
-test('resolveApiBaseUrl defaults to Render in production, supports VITE_API_BASE_URL override, and keeps dev relative', () => {
-  assert.equal(resolveApiBaseUrl({ PROD: true }), 'https://milev.onrender.com');
+test('resolveApiBaseUrl defaults to same-origin in production, supports VITE_API_BASE_URL override, and keeps dev relative', () => {
+  assert.equal(resolveApiBaseUrl({ PROD: true }), '');
   assert.equal(
     buildApiUrl('/api/auth/me', resolveApiBaseUrl({ PROD: true })),
-    'https://milev.onrender.com/api/auth/me'
+    '/api/auth/me'
   );
 
   assert.equal(
     resolveApiBaseUrl({ PROD: true, VITE_API_BASE_URL: 'https://custom.milev.example/' }),
     'https://custom.milev.example'
+  );
+  assert.equal(
+    buildApiUrl('/api/auth/me', resolveApiBaseUrl({ PROD: true, VITE_API_BASE_URL: 'https://custom.milev.example/' })),
+    'https://custom.milev.example/api/auth/me'
   );
   assert.equal(resolveApiBaseUrl({ PROD: false }), '');
   assert.equal(buildApiUrl('/api/rewards/progress', ''), '/api/rewards/progress');
@@ -412,7 +422,7 @@ test('Cross-origin Vercel frontend -> Render backend preserves CORS, Secure Same
         Origin: vercelOrigin,
         'Content-Type': 'application/json',
         Cookie: cookieHeader,
-        'X-CSRF-Token': authBody.csrfToken,
+        'X-CSRF-Token': authBody.csrfToken ?? '',
       },
       body: JSON.stringify({ theme: 'light' }),
     });

@@ -23,6 +23,7 @@ export interface TelegramWebAppUser {
 export type BackendAuthStatus =
   | 'loading'
   | 'authenticated'
+  | 'email_unverified'
   | 'unauthenticated'
   | 'error'
   | 'dev_demo_fallback';
@@ -40,7 +41,17 @@ export interface TelegramAuthState {
     displayName: string;
     handle: string;
     isPremiumDemo: boolean;
-    sourceLabelKey: 'telegramSource' | 'fallbackSource';
+    sourceLabelKey:
+      | 'firebaseGoogleSource'
+      | 'firebaseEmailSource'
+      | 'telegramSource'
+      | 'fallbackSource';
+    email?: string | null;
+    emailVerified?: boolean | null;
+    authProvider?: string;
+    telegramLinked?: boolean;
+    legacyLinkedAt?: string | null;
+    role?: string;
   };
 }
 
@@ -154,7 +165,7 @@ export interface AppNotification {
   bodyKey: string;
   timestampKey: string;
   read: boolean;
-  category: 'reward' | 'wallet' | 'community' | 'system';
+  category: 'reward' | 'wallet' | 'community' | 'system' | 'security' | 'referral';
 }
 
 export interface AppSettings {
@@ -165,3 +176,4 @@ export interface AppSettings {
   batterySaver: boolean;
   hideBalances: boolean;
 }
+

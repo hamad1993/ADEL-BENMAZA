@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { MilevRepository } from '../../database/types.js';
 import { validateBody } from '../../middleware/validate.js';
 import { NotFoundError } from '../../utils/errors.js';
+import { toPublicUser } from '../auth/auth.routes.js';
 
 const transferBodySchema = z
   .object({
@@ -15,11 +16,14 @@ const transferBodySchema = z
 export function createUsersRouter(deps: {
   repo: MilevRepository;
   requireAuth: RequestHandler;
+  requireVerifiedEmail?: RequestHandler;
   requireCsrf?: RequestHandler;
 }): Router {
   const router = Router();
   const csrfMiddleware: RequestHandler =
     deps.requireCsrf ?? ((_req, _res, next) => next());
+  const verifiedEmailMiddleware: RequestHandler =
+    deps.requireVerifiedEmail ?? ((_req, _res, next) => next());
 
   router.get('/me', deps.requireAuth, async (req, res, next) => {
     try {
@@ -33,18 +37,7 @@ export function createUsersRouter(deps: {
       ]);
 
       res.status(200).json({
-        user: {
-          id: user.id,
-          telegramUserId: user.telegramUserId,
-          username: user.username,
-          firstName: user.firstName,
-          lastName: user.lastName,
-          languageCode: user.languageCode,
-          isPremium: user.isPremium,
-          role: user.role,
-          createdAt: user.createdAt,
-          lastLoginAt: user.lastLoginAt,
-        },
+        user: toPublicUser(user),
         preferences: {
           theme: preferences.theme,
           language: preferences.language,
@@ -82,6 +75,7 @@ export function createUsersRouter(deps: {
   router.post(
     '/me/transfers',
     deps.requireAuth,
+    verifiedEmailMiddleware,
     csrfMiddleware,
     validateBody(transferBodySchema),
     async (req, res, next) => {
@@ -107,3 +101,4 @@ export function createUsersRouter(deps: {
 
   return router;
 }
+

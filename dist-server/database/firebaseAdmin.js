@@ -1,7 +1,9 @@
 import { applicationDefault, cert, getApps, initializeApp, } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 let cachedApp = null;
 let cachedFirestore = null;
+let cachedAuth = null;
 function parseServiceAccountJson(raw) {
     const trimmed = raw.trim();
     const jsonText = trimmed.startsWith('{')
@@ -85,4 +87,38 @@ export function getFirebaseFirestore(config) {
     }
     cachedFirestore = db;
     return cachedFirestore;
+}
+export function getFirebaseAuth(config) {
+    if (cachedAuth) {
+        return cachedAuth;
+    }
+    const app = getOrInitFirebaseAdminApp(config);
+    cachedAuth = getAuth(app);
+    return cachedAuth;
+}
+function mapDecodedToken(decoded) {
+    const firebaseMeta = decoded.firebase && typeof decoded.firebase === 'object'
+        ? decoded.firebase
+        : undefined;
+    return {
+        uid: decoded.uid,
+        email: typeof decoded.email === 'string' ? decoded.email : null,
+        emailVerified: Boolean(decoded.email_verified),
+        name: typeof decoded.name === 'string' ? decoded.name : null,
+        picture: typeof decoded.picture === 'string' ? decoded.picture : null,
+        signInProvider: typeof firebaseMeta?.sign_in_provider === 'string' ? firebaseMeta.sign_in_provider : null,
+        customClaims: decoded,
+    };
+}
+export async function verifyFirebaseIdToken(config, idToken) {
+    const auth = getFirebaseAuth(config);
+    const decoded = await auth.verifyIdToken(idToken, true);
+    return mapDecodedToken(decoded);
+}
+export async function setFirebaseUserCustomClaims(config, firebaseUid, role) {
+    const auth = getFirebaseAuth(config);
+    await auth.setCustomUserClaims(firebaseUid, {
+        admin: role === 'admin',
+        role,
+    });
 }

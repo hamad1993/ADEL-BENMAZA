@@ -9,6 +9,7 @@ const applyReferralSchema = z
     .strict();
 export function createReferralsRouter(deps) {
     const router = Router();
+    const verifiedEmailMiddleware = deps.requireVerifiedEmail ?? ((_req, _res, next) => next());
     router.get('/me', deps.requireAuth, async (req, res, next) => {
         try {
             if (!deps.repo.getReferralSummary) {
@@ -21,7 +22,7 @@ export function createReferralsRouter(deps) {
             next(err);
         }
     });
-    router.post('/apply', deps.requireAuth, deps.requireCsrf, validateBody(applyReferralSchema), async (req, res, next) => {
+    router.post('/apply', deps.requireAuth, verifiedEmailMiddleware, deps.requireCsrf, validateBody(applyReferralSchema), async (req, res, next) => {
         try {
             if (!deps.repo.applyReferralCode) {
                 throw new NotFoundError('FEATURE_UNAVAILABLE', 'Referrals are not enabled on this store.');

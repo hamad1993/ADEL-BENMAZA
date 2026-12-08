@@ -1,15 +1,18 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
-  ArrowRight,
   ArrowLeft,
-  Check,
-  Copy,
+  ArrowRight,
+  CheckCircle2,
   ExternalLink,
+  Eye,
+  EyeOff,
   Globe,
   Layers,
   Loader2,
   Lock,
+  LogOut,
+  Mail,
   Monitor,
   Moon,
   RefreshCw,
@@ -19,42 +22,69 @@ import {
 } from 'lucide-react';
 import { BRAND_ASSETS } from '../assets/brandAssets';
 import { MilevLogo } from '../components/ui/MilevLogo';
+import { PWAInstallButton } from '../components/ui/PWAInstallPrompt';
 import { useApp } from '../contexts/AppContext';
 import { useTranslation } from '../hooks/useTranslation';
 import { LANGUAGE_OPTIONS } from '../localization';
 import type { ThemePreference } from '../types';
 
-function resolveTelegramMiniAppUrl(): string | null {
-  const rawBot = (import.meta.env.VITE_TELEGRAM_BOT_USERNAME as string | undefined)?.trim();
-  if (!rawBot) return null;
-  const clean = rawBot.replace(/^@/, '');
-  if (!/^[a-zA-Z0-9_]{3,64}$/.test(clean)) return null;
-  return `https://t.me/${clean}`;
-}
+const GoogleMark: React.FC = () => (
+  <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
+    <path
+      fill="#4285F4"
+      d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.86c2.26-2.08 3.58-5.15 3.58-8.85Z"
+    />
+    <path
+      fill="#34A853"
+      d="M12 24c3.24 0 5.95-1.07 7.94-2.91l-3.86-3c-1.07.72-2.45 1.15-4.08 1.15-3.14 0-5.8-2.12-6.75-4.97H1.26v3.09A12 12 0 0 0 12 24Z"
+    />
+    <path
+      fill="#FBBC05"
+      d="M5.25 14.27A7.2 7.2 0 0 1 4.88 12c0-.79.14-1.55.37-2.27V6.64H1.26A12 12 0 0 0 0 12c0 1.94.46 3.77 1.26 5.36l3.99-3.09Z"
+    />
+    <path
+      fill="#EA4335"
+      d="M12 4.76c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.26 6.64l3.99 3.09c.95-2.85 3.61-4.97 6.75-4.97Z"
+    />
+  </svg>
+);
 
 export const WelcomeAuthScreen: React.FC = () => {
   const {
     settings,
     setTheme,
     setLanguage,
-    telegramAuth,
+    firebaseUser,
+    telegramChannelUrl,
     backendAuthStatus,
     backendError,
-    authenticateWithTelegram,
-    retryBackendAuth,
+    signInWithGoogle,
+    signInWithEmail,
+    registerWithEmail,
+    resendVerificationEmail,
+    refreshEmailVerification,
+    sendPasswordReset,
+    logoutSession,
     enterDevDemoMode,
   } = useApp();
   const { t, isRtl } = useTranslation();
 
+  const [authTab, setAuthTab] = useState<'signin' | 'signup'>('signin');
+  const [forgotMode, setForgotMode] = useState(false);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [copiedLink, setCopiedLink] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [verificationResent, setVerificationResent] = useState(false);
+  const [resetSent, setResetSent] = useState(false);
   const [heroImgError, setHeroImgError] = useState(false);
 
   const isDev = import.meta.env.DEV;
-  const telegramBotUrl = resolveTelegramMiniAppUrl();
-  const hasTelegramInitData = telegramAuth.rawInitDataPresent;
   const isBusy = isSubmitting || backendAuthStatus === 'loading';
   const ArrowIcon = isRtl ? ArrowLeft : ArrowRight;
+  const activeError = localError || backendError;
 
   const themeOptions: {
     id: ThemePreference;
@@ -66,38 +96,90 @@ export const WelcomeAuthScreen: React.FC = () => {
     { id: 'light', label: t.settings.themes.light, icon: Sun },
   ];
 
-  const handleTelegramContinue = async () => {
+  const handleGoogleContinue = async () => {
     if (isBusy) return;
+    setLocalError(null);
     setIsSubmitting(true);
     try {
-      await authenticateWithTelegram();
+      await signInWithGoogle();
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : t.auth.authErrorTitle);
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleRetry = async () => {
+  const handleEmailAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (isBusy) return;
+    setLocalError(null);
     setIsSubmitting(true);
     try {
-      if (hasTelegramInitData) {
-        await authenticateWithTelegram();
+      if (authTab === 'signin') {
+        await signInWithEmail(email, password);
       } else {
-        await retryBackendAuth();
+        await registerWithEmail(email, password, displayName);
       }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : t.auth.authErrorTitle);
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleCopyLink = async () => {
-    if (typeof window === 'undefined' || !navigator.clipboard) return;
+  const handleForgotSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isBusy) return;
+    setLocalError(null);
+    setResetSent(false);
+    setIsSubmitting(true);
     try {
-      await navigator.clipboard.writeText(window.location.href);
-      setCopiedLink(true);
-      window.setTimeout(() => setCopiedLink(false), 2200);
-    } catch {
-      // Clipboard unavailable in restricted context
+      await sendPasswordReset(email);
+      setResetSent(true);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : t.auth.authErrorTitle);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    if (isBusy) return;
+    setLocalError(null);
+    setVerificationResent(false);
+    setIsSubmitting(true);
+    try {
+      await resendVerificationEmail();
+      setVerificationResent(true);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : t.auth.authErrorTitle);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    if (isBusy) return;
+    setLocalError(null);
+    setIsSubmitting(true);
+    try {
+      await refreshEmailVerification();
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : t.auth.authErrorTitle);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (isBusy) return;
+    setLocalError(null);
+    setVerificationResent(false);
+    setIsSubmitting(true);
+    try {
+      await logoutSession();
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -113,7 +195,6 @@ export const WelcomeAuthScreen: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Theme Segmented Control */}
           <div
             role="group"
             aria-label={t.auth.themeLabel}
@@ -142,7 +223,6 @@ export const WelcomeAuthScreen: React.FC = () => {
             })}
           </div>
 
-          {/* Language Segmented Control */}
           <div
             role="group"
             aria-label={t.auth.languageLabel}
@@ -195,7 +275,7 @@ export const WelcomeAuthScreen: React.FC = () => {
               {t.auth.welcomeDescription}
             </p>
 
-            {/* Clean Ecosystem Visual Anchor (with resilient fallback) */}
+            {/* Ecosystem Visual Banner */}
             <div className="hidden sm:block relative rounded-3xl overflow-hidden border border-slate-200/90 dark:border-slate-800 bg-[#0A1633] h-40 lg:h-48">
               {!heroImgError ? (
                 <img
@@ -218,7 +298,7 @@ export const WelcomeAuthScreen: React.FC = () => {
               </div>
             </div>
 
-            {/* 3 Clean Ecosystem Pillars separated by hairline dividers */}
+            {/* 3 Ecosystem Pillars */}
             <div className="rounded-3xl bg-white dark:bg-[#0D1833] border border-slate-200/90 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
               <div className="p-4 flex items-start gap-3.5">
                 <div className="w-10 h-10 rounded-xl bg-blue-500/12 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
@@ -258,131 +338,343 @@ export const WelcomeAuthScreen: React.FC = () => {
             </div>
           </section>
 
-          {/* Right Column: Primary Authentication Surface */}
-          <section className="lg:col-span-5 w-full">
+          {/* Right Column: Primary Firebase Auth Card */}
+          <section className="lg:col-span-5 w-full space-y-4">
             <div className="rounded-3xl p-6 sm:p-7 bg-white dark:bg-[#0D1833] border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-5">
-              {/* Error / Session Alert Banner */}
-              {(backendAuthStatus === 'error' || backendError) && (
+              {/* Inline Error Banner */}
+              {activeError && (
                 <div
                   role="alert"
-                  className="rounded-2xl p-4 bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 space-y-2.5"
+                  className="rounded-2xl p-3.5 bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 flex items-start gap-2.5"
                 >
-                  <div className="flex items-start gap-2.5">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <div className="min-w-0 space-y-1">
-                      <div className="text-xs font-semibold">{t.auth.authErrorTitle}</div>
-                      <p className="text-xs leading-relaxed">
-                        {backendError ?? t.common.authErrorStatus}
-                      </p>
-                    </div>
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs font-semibold">{t.auth.authErrorTitle}</div>
+                    <p className="text-xs leading-relaxed">{activeError}</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleRetry()}
-                    disabled={isBusy}
-                    className="w-full min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? 'animate-spin' : ''}`} />
-                    <span>{t.common.retry}</span>
-                  </button>
                 </div>
               )}
 
-              {/* Primary Action Area: Inside Telegram vs Standard Browser */}
-              {hasTelegramInitData ? (
+              {/* State A: Email Verification Pending Gate */}
+              {backendAuthStatus === 'email_unverified' && firebaseUser ? (
                 <div className="space-y-4">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center">
+                    <Mail className="w-5 h-5" />
+                  </div>
                   <div className="space-y-1.5">
-                    <h2 className="text-lg font-bold tracking-tight">{t.home.welcomeTitle}</h2>
+                    <h2 className="text-lg font-bold tracking-tight">{t.auth.verifyEmailTitle}</h2>
+                    {firebaseUser.email && (
+                      <div dir="ltr" className="text-xs font-mono-num font-semibold text-blue-600 dark:text-blue-400">
+                        {firebaseUser.email}
+                      </div>
+                    )}
                     <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                      {t.auth.privacyDesc}
+                      {t.auth.verifyEmailDesc}
                     </p>
                   </div>
 
+                  {verificationResent && (
+                    <div className="rounded-2xl p-3 bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 flex items-center gap-2 text-xs font-medium">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{t.auth.verificationResent}</span>
+                    </div>
+                  )}
+
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleRefreshVerification()}
+                      disabled={isBusy}
+                      className="w-full min-h-[48px] px-4 rounded-2xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+                    >
+                      {isBusy ? (
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      ) : (
+                        <RefreshCw className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{t.auth.iveVerifiedRefresh}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleResendVerification()}
+                      disabled={isBusy}
+                      className="w-full min-h-[44px] px-4 rounded-2xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800/60 disabled:opacity-60 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Mail className="w-4 h-4 shrink-0" />
+                      <span>{t.auth.resendVerification}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleSignOut()}
+                      disabled={isBusy}
+                      className="w-full min-h-[44px] px-4 rounded-2xl text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <LogOut className="w-4 h-4 shrink-0" />
+                      <span>{t.common.signOut}</span>
+                    </button>
+                  </div>
+                </div>
+              ) : forgotMode ? (
+                /* State B: Password Reset Flow */
+                <form onSubmit={handleForgotSubmit} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <h2 className="text-lg font-bold tracking-tight">{t.auth.forgotPassword}</h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {t.auth.resetLinkSentDesc}
+                    </p>
+                  </div>
+
+                  {resetSent && (
+                    <div className="rounded-2xl p-3 bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 space-y-1">
+                      <div className="flex items-center gap-2 text-xs font-semibold">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>{t.auth.resetLinkSentTitle}</span>
+                      </div>
+                      <p className="text-[11px] leading-relaxed">{t.auth.resetLinkSentDesc}</p>
+                    </div>
+                  )}
+
+                  <div>
+                    <label
+                      htmlFor="milev-reset-email"
+                      className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+                    >
+                      {t.auth.emailLabel}
+                    </label>
+                    <input
+                      id="milev-reset-email"
+                      type="email"
+                      required
+                      dir="ltr"
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder={t.auth.emailPlaceholder}
+                      className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-[#081024] border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isBusy}
+                    className="w-full min-h-[48px] px-4 rounded-2xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+                  >
+                    {isBusy && <Loader2 className="w-4 h-4 animate-spin shrink-0" />}
+                    <span>{t.auth.sendResetLink}</span>
+                  </button>
+
                   <button
                     type="button"
-                    onClick={() => void handleTelegramContinue()}
-                    disabled={isBusy}
-                    className="w-full min-h-[48px] px-5 py-3 rounded-2xl bg-blue-600 hover:bg-blue-500 active:scale-[0.99] disabled:opacity-65 text-white font-semibold text-sm flex items-center justify-center gap-2.5 shadow-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-[#0D1833]"
+                    onClick={() => {
+                      setForgotMode(false);
+                      setLocalError(null);
+                      setResetSent(false);
+                    }}
+                    className="w-full min-h-[44px] rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors"
                   >
-                    {isBusy ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                        <span>{t.auth.authenticating}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Send className="w-4 h-4 shrink-0" />
-                        <span>{t.auth.continueWithTelegram}</span>
-                        <ArrowIcon className="w-4 h-4 shrink-0" />
-                      </>
-                    )}
+                    {t.auth.backToSignInForm}
                   </button>
-                </div>
+                </form>
               ) : (
+                /* State C: Google OAuth + Email/Password Sign In / Sign Up */
                 <div className="space-y-4">
-                  <div className="space-y-1.5">
-                    <h2 className="text-lg font-bold tracking-tight">
-                      {t.auth.browserNoticeTitle}
-                    </h2>
+                  <div className="space-y-1">
+                    <h2 className="text-lg font-bold tracking-tight">{t.auth.browserNoticeTitle}</h2>
                     <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                       {t.auth.browserNoticeDesc}
                     </p>
                   </div>
 
-                  <div className="rounded-2xl p-4 bg-slate-50 dark:bg-[#081024] border border-slate-200/80 dark:border-slate-800 space-y-3">
-                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                      {t.auth.openTelegramInstruction}
-                    </p>
-
-                    {telegramBotUrl ? (
-                      <a
-                        href={telegramBotUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="w-full min-h-[48px] px-5 py-3 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                      >
-                        <Send className="w-4 h-4 shrink-0" />
-                        <span>{t.auth.launchTelegram}</span>
-                        <ExternalLink className="w-4 h-4 shrink-0" />
-                      </a>
+                  {/* Primary Google Sign-In */}
+                  <button
+                    type="button"
+                    onClick={() => void handleGoogleContinue()}
+                    disabled={isBusy}
+                    className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-95 disabled:opacity-60 font-semibold text-sm flex items-center justify-center gap-2.5 shadow-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  >
+                    {isBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyLink()}
-                        className="w-full min-h-[48px] px-5 py-3 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                      >
-                        {copiedLink ? (
-                          <>
-                            <Check className="w-4 h-4 shrink-0" />
-                            <span>{t.auth.linkCopied}</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-4 h-4 shrink-0" />
-                            <span>{t.auth.copyAppLink}</span>
-                          </>
-                        )}
-                      </button>
+                      <GoogleMark />
                     )}
+                    <span>{t.auth.continueWithGoogle}</span>
+                  </button>
 
+                  {/* Divider */}
+                  <div className="relative flex items-center py-0.5">
+                    <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+                    <span className="px-3 text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {t.auth.orDivider}
+                    </span>
+                    <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+                  </div>
+
+                  {/* Sign In / Create Account Tabs */}
+                  <div className="p-1 rounded-2xl bg-slate-100 dark:bg-[#081024] border border-slate-200 dark:border-slate-800 grid grid-cols-2 gap-1">
                     <button
                       type="button"
-                      onClick={() => void handleRetry()}
-                      disabled={isBusy}
-                      className="w-full min-h-[44px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800/70 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                      onClick={() => {
+                        setAuthTab('signin');
+                        setLocalError(null);
+                      }}
+                      className={`min-h-[40px] rounded-xl text-xs font-semibold transition-colors ${
+                        authTab === 'signin'
+                          ? 'bg-white dark:bg-blue-600 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? 'animate-spin' : ''}`} />
-                      <span>{t.common.retry}</span>
+                      {t.auth.tabSignIn}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthTab('signup');
+                        setLocalError(null);
+                      }}
+                      className={`min-h-[40px] rounded-xl text-xs font-semibold transition-colors ${
+                        authTab === 'signup'
+                          ? 'bg-white dark:bg-blue-600 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {t.auth.tabCreateAccount}
                     </button>
                   </div>
 
-                  {/* Development-Only Demo Preview Entry (Never rendered in production) */}
+                  {/* Email/Password Form */}
+                  <form onSubmit={handleEmailAuthSubmit} className="space-y-3">
+                    {authTab === 'signup' && (
+                      <div>
+                        <label
+                          htmlFor="milev-auth-name"
+                          className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+                        >
+                          {t.auth.fullNameLabel}
+                        </label>
+                        <input
+                          id="milev-auth-name"
+                          type="text"
+                          autoComplete="name"
+                          maxLength={80}
+                          value={displayName}
+                          onChange={(e) => setDisplayName(e.target.value)}
+                          placeholder={t.auth.fullNamePlaceholder}
+                          className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-[#081024] border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+                    )}
+
+                    <div>
+                      <label
+                        htmlFor="milev-auth-email"
+                        className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+                      >
+                        {t.auth.emailLabel}
+                      </label>
+                      <input
+                        id="milev-auth-email"
+                        type="email"
+                        required
+                        dir="ltr"
+                        autoComplete="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder={t.auth.emailPlaceholder}
+                        className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-50 dark:bg-[#081024] border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label
+                          htmlFor="milev-auth-password"
+                          className="block text-xs font-medium text-slate-600 dark:text-slate-300"
+                        >
+                          {t.auth.passwordLabel}
+                        </label>
+                        {authTab === 'signin' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setForgotMode(true);
+                              setLocalError(null);
+                            }}
+                            className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                          >
+                            {t.auth.forgotPassword}
+                          </button>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <input
+                          id="milev-auth-password"
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          dir="ltr"
+                          autoComplete={authTab === 'signin' ? 'current-password' : 'new-password'}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder={t.auth.passwordPlaceholder}
+                          className="w-full min-h-[44px] ps-3.5 pe-11 rounded-xl bg-slate-50 dark:bg-[#081024] border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                          className="absolute inset-y-0 end-0 px-3 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                        >
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={isBusy}
+                      className="w-full min-h-[48px] px-5 py-3 rounded-2xl bg-blue-600 hover:bg-blue-500 active:scale-[0.99] disabled:opacity-65 text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    >
+                      {isBusy ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                          <span>{t.auth.authenticating}</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>
+                            {authTab === 'signin' ? t.auth.signInSubmit : t.auth.createAccountSubmit}
+                          </span>
+                          <ArrowIcon className="w-4 h-4 shrink-0" />
+                        </>
+                      )}
+                    </button>
+                  </form>
+
+                  {/* Optional Official Telegram Channel Link */}
+                  {telegramChannelUrl && (
+                    <a
+                      href={telegramChannelUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full min-h-[42px] px-3.5 rounded-xl bg-slate-50 dark:bg-[#081024] border border-slate-200 dark:border-slate-800 hover:border-blue-500/40 text-xs font-medium text-slate-700 dark:text-slate-300 flex items-center justify-between gap-2 transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-2 truncate">
+                        <Send className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                        <span className="truncate">{t.auth.openOfficialChannel}</span>
+                      </span>
+                      <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    </a>
+                  )}
+
+                  {/* Development-Only Demo Preview Entry */}
                   {isDev && (
-                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
                       <button
                         type="button"
                         onClick={enterDevDemoMode}
-                        className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                        className="w-full min-h-[44px] px-4 py-2 rounded-2xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
                       >
                         <span>{t.auth.exploreDemo}</span>
                         <ArrowIcon className="w-3.5 h-3.5 shrink-0" />
@@ -395,7 +687,7 @@ export const WelcomeAuthScreen: React.FC = () => {
                 </div>
               )}
 
-              {/* Cryptographic Privacy Assurance Footer */}
+              {/* Privacy Assurance Footer */}
               <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex items-start gap-3">
                 <div className="w-9 h-9 rounded-xl bg-emerald-500/12 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
                   <ShieldCheck className="w-4 h-4" />
@@ -408,6 +700,9 @@ export const WelcomeAuthScreen: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {/* PWA Install Banner */}
+            <PWAInstallButton variant="banner" />
           </section>
         </div>
       </main>

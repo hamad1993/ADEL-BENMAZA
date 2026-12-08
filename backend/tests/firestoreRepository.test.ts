@@ -716,19 +716,10 @@ test('FirestoreRepository enforces atomic rewards, referrals, transfers, communi
   }
 });
 
-test('apiClient builds production URLs pointing at Render backend for all migrated routes', () => {
+test('apiClient builds same-origin Vercel Serverless URLs in production for all migrated routes', () => {
   const prodBase = resolveApiBaseUrl({ PROD: true });
-  assert.equal(prodBase, 'https://milev.onrender.com');
-  assert.equal(
-    buildApiUrl('/api/users/me/transfers', prodBase),
-    'https://milev.onrender.com/api/users/me/transfers'
-  );
-  assert.equal(
-    buildApiUrl('/api/referrals/apply', prodBase),
-    'https://milev.onrender.com/api/referrals/apply'
-  );
-  assert.equal(
-    buildApiUrl('/api/notifications', prodBase),
-    'https://milev.onrender.com/api/notifications'
-  );
+  assert.equal(prodBase, '');
+  assert.equal(buildApiUrl('/api/users/me/transfers', prodBase), '/api/users/me/transfers');
+  assert.equal(buildApiUrl('/api/referrals/apply', prodBase), '/api/referrals/apply');
+  assert.equal(buildApiUrl('/api/notifications', prodBase), '/api/notifications');
 });

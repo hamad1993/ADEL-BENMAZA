@@ -13,9 +13,12 @@ const applyReferralSchema = z
 export function createReferralsRouter(deps: {
   repo: MilevRepository;
   requireAuth: RequestHandler;
+  requireVerifiedEmail?: RequestHandler;
   requireCsrf: RequestHandler;
 }): Router {
   const router = Router();
+  const verifiedEmailMiddleware: RequestHandler =
+    deps.requireVerifiedEmail ?? ((_req, _res, next) => next());
 
   router.get('/me', deps.requireAuth, async (req, res, next) => {
     try {
@@ -32,6 +35,7 @@ export function createReferralsRouter(deps: {
   router.post(
     '/apply',
     deps.requireAuth,
+    verifiedEmailMiddleware,
     deps.requireCsrf,
     validateBody(applyReferralSchema),
     async (req, res, next) => {
@@ -50,3 +54,4 @@ export function createReferralsRouter(deps: {
 
   return router;
 }
+

@@ -6,11 +6,23 @@ import {
   type App,
   type ServiceAccount,
 } from 'firebase-admin/app';
+import { getAuth, type Auth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 import type { AppConfig } from '../config/env.js';
 
+export interface VerifiedFirebaseToken {
+  uid: string;
+  email: string | null;
+  emailVerified: boolean;
+  name: string | null;
+  picture: string | null;
+  signInProvider: string | null;
+  customClaims: Record<string, unknown>;
+}
+
 let cachedApp: App | null = null;
 let cachedFirestore: Firestore | null = null;
+let cachedAuth: Auth | null = null;
 
 function parseServiceAccountJson(raw: string): ServiceAccount {
   const trimmed = raw.trim();
@@ -114,4 +126,52 @@ export function getFirebaseFirestore(config: AppConfig): Firestore {
 
   cachedFirestore = db;
   return cachedFirestore;
+}
+
+export function getFirebaseAuth(config: AppConfig): Auth {
+  if (cachedAuth) {
+    return cachedAuth;
+  }
+  const app = getOrInitFirebaseAdminApp(config);
+  cachedAuth = getAuth(app);
+  return cachedAuth;
+}
+
+function mapDecodedToken(decoded: DecodedIdToken): VerifiedFirebaseToken {
+  const firebaseMeta =
+    decoded.firebase && typeof decoded.firebase === 'object'
+      ? (decoded.firebase as { sign_in_provider?: string })
+      : undefined;
+
+  return {
+    uid: decoded.uid,
+    email: typeof decoded.email === 'string' ? decoded.email : null,
+    emailVerified: Boolean(decoded.email_verified),
+    name: typeof decoded.name === 'string' ? decoded.name : null,
+    picture: typeof decoded.picture === 'string' ? decoded.picture : null,
+    signInProvider:
+      typeof firebaseMeta?.sign_in_provider === 'string' ? firebaseMeta.sign_in_provider : null,
+    customClaims: decoded as unknown as Record<string, unknown>,
+  };
+}
+
+export async function verifyFirebaseIdToken(
+  config: AppConfig,
+  idToken: string
+): Promise<VerifiedFirebaseToken> {
+  const auth = getFirebaseAuth(config);
+  const decoded = await auth.verifyIdToken(idToken, true);
+  return mapDecodedToken(decoded);
+}
+
+export async function setFirebaseUserCustomClaims(
+  config: AppConfig,
+  firebaseUid: string,
+  role: 'pioneer' | 'admin'
+): Promise<void> {
+  const auth = getFirebaseAuth(config);
+  await auth.setCustomUserClaims(firebaseUid, {
+    admin: role === 'admin',
+    role,
+  });
 }

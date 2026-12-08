@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { validateBody } from '../../middleware/validate.js';
 import { NotFoundError } from '../../utils/errors.js';
+import { toPublicUser } from '../auth/auth.routes.js';
 const transferBodySchema = z
     .object({
     recipient: z.string().trim().min(2).max(128),
@@ -12,6 +13,7 @@ const transferBodySchema = z
 export function createUsersRouter(deps) {
     const router = Router();
     const csrfMiddleware = deps.requireCsrf ?? ((_req, _res, next) => next());
+    const verifiedEmailMiddleware = deps.requireVerifiedEmail ?? ((_req, _res, next) => next());
     router.get('/me', deps.requireAuth, async (req, res, next) => {
         try {
             const user = req.auth.user;
@@ -23,18 +25,7 @@ export function createUsersRouter(deps) {
                 deps.repo.getReferralSummary ? deps.repo.getReferralSummary(user.id) : Promise.resolve(null),
             ]);
             res.status(200).json({
-                user: {
-                    id: user.id,
-                    telegramUserId: user.telegramUserId,
-                    username: user.username,
-                    firstName: user.firstName,
-                    lastName: user.lastName,
-                    languageCode: user.languageCode,
-                    isPremium: user.isPremium,
-                    role: user.role,
-                    createdAt: user.createdAt,
-                    lastLoginAt: user.lastLoginAt,
-                },
+                user: toPublicUser(user),
                 preferences: {
                     theme: preferences.theme,
                     language: preferences.language,
@@ -69,7 +60,7 @@ export function createUsersRouter(deps) {
             next(err);
         }
     });
-    router.post('/me/transfers', deps.requireAuth, csrfMiddleware, validateBody(transferBodySchema), async (req, res, next) => {
+    router.post('/me/transfers', deps.requireAuth, verifiedEmailMiddleware, csrfMiddleware, validateBody(transferBodySchema), async (req, res, next) => {
         try {
             if (!deps.repo.transferMilev) {
                 throw new NotFoundError('FEATURE_UNAVAILABLE', 'Transfers are not enabled on this store.');

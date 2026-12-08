@@ -24,33 +24,44 @@ export function createPreferencesRouter(deps: {
 }): Router {
   const router = Router();
 
+  const updateHandler: RequestHandler = async (req, res, next) => {
+    try {
+      const userId = req.auth!.user.id;
+      const patch = req.body as z.infer<typeof updatePreferencesSchema>;
+      const updated = await deps.repo.updatePreferences(userId, patch);
+
+      res.status(200).json({
+        preferences: {
+          theme: updated.theme,
+          language: updated.language,
+          notificationsEnabled: updated.notificationsEnabled,
+          soundEnabled: updated.soundEnabled,
+          batterySaver: updated.batterySaver,
+          hideBalances: updated.hideBalances,
+          updatedAt: updated.updatedAt,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  };
+
   router.patch(
     '/me/preferences',
     deps.requireAuth,
     deps.requireCsrf,
     validateBody(updatePreferencesSchema),
-    async (req, res, next) => {
-      try {
-        const userId = req.auth!.user.id;
-        const patch = req.body as z.infer<typeof updatePreferencesSchema>;
-        const updated = await deps.repo.updatePreferences(userId, patch);
+    updateHandler
+  );
 
-        res.status(200).json({
-          preferences: {
-            theme: updated.theme,
-            language: updated.language,
-            notificationsEnabled: updated.notificationsEnabled,
-            soundEnabled: updated.soundEnabled,
-            batterySaver: updated.batterySaver,
-            hideBalances: updated.hideBalances,
-            updatedAt: updated.updatedAt,
-          },
-        });
-      } catch (err) {
-        next(err);
-      }
-    }
+  router.patch(
+    '/preferences',
+    deps.requireAuth,
+    deps.requireCsrf,
+    validateBody(updatePreferencesSchema),
+    updateHandler
   );
 
   return router;
 }
+

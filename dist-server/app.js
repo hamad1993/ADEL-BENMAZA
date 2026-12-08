@@ -2,11 +2,12 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setFirebaseUserCustomClaims } from './database/firebaseAdmin.js';
 import { createCorsMiddleware } from './middleware/cors.js';
 import { createErrorHandlerMiddleware } from './middleware/errorHandler.js';
 import { createRateLimitMiddleware } from './middleware/rateLimit.js';
 import { createRequireAdminMiddleware } from './middleware/requireAdmin.js';
-import { createRequireAuthMiddleware } from './middleware/requireAuth.js';
+import { createRequireAuthMiddleware, createRequireVerifiedEmailMiddleware, } from './middleware/requireAuth.js';
 import { createRequireCsrfMiddleware } from './middleware/requireCsrf.js';
 import { createSecurityHeadersMiddleware } from './middleware/securityHeaders.js';
 import { createActivityRouter } from './modules/activity/activity.routes.js';
@@ -43,9 +44,15 @@ export function createApp(options) {
         enabled: rateLimitEnabled,
     });
     app.use('/api', globalLimiter);
-    const requireAuth = createRequireAuthMiddleware(config, repo);
+    const requireAuth = createRequireAuthMiddleware(config, repo, {
+        verifyIdToken: options.verifyIdToken,
+    });
+    const requireVerifiedEmail = createRequireVerifiedEmailMiddleware();
     const requireAdmin = createRequireAdminMiddleware();
     const requireCsrf = createRequireCsrfMiddleware(config);
+    const hasFirebaseAdminConfig = Boolean(config.firebaseServiceAccountJson ||
+        (config.firebaseClientEmail && config.firebasePrivateKey) ||
+        config.firebaseUseAdc);
     app.get('/api/health', async (_req, res, next) => {
         try {
             const dbOk = await repo.healthCheck();
@@ -72,6 +79,7 @@ export function createApp(options) {
                 environment: config.nodeEnv,
                 storage: repo.kind,
                 database: dbMeta,
+                authMode: 'firebase-auth',
                 telegramConfigured: Boolean(config.telegramBotToken),
             });
         }
@@ -83,17 +91,26 @@ export function createApp(options) {
         config,
         repo,
         requireAuth,
+        requireVerifiedEmail,
         requireCsrf,
         authRateLimit: authLimiter,
     }));
-    app.use('/api/users', createUsersRouter({ repo, requireAuth, requireCsrf }));
+    app.use('/api/users', createUsersRouter({ repo, requireAuth, requireVerifiedEmail, requireCsrf }));
     app.use('/api/users', createPreferencesRouter({ repo, requireAuth, requireCsrf }));
     app.use('/api/activity', createActivityRouter({ repo, requireAuth }));
-    app.use('/api/rewards', createRewardsRouter({ repo, requireAuth, requireCsrf }));
-    app.use('/api/referrals', createReferralsRouter({ repo, requireAuth, requireCsrf }));
+    app.use('/api/rewards', createRewardsRouter({ repo, requireAuth, requireVerifiedEmail, requireCsrf }));
+    app.use('/api/referrals', createReferralsRouter({ repo, requireAuth, requireVerifiedEmail, requireCsrf }));
     app.use('/api/notifications', createNotificationsRouter({ repo, requireAuth, requireCsrf }));
-    app.use('/api/community', createCommunityRouter({ repo, requireAuth, requireCsrf }));
-    app.use('/api/admin', createAdminRouter({ repo, requireAuth, requireAdmin, requireCsrf }));
+    app.use('/api/community', createCommunityRouter({ repo, requireAuth, requireVerifiedEmail, requireCsrf }));
+    app.use('/api/admin', createAdminRouter({
+        repo,
+        requireAuth,
+        requireAdmin,
+        requireCsrf,
+        onRoleUpdated: hasFirebaseAdminConfig
+            ? (firebaseUid, role) => setFirebaseUserCustomClaims(config, firebaseUid, role)
+            : undefined,
+    }));
     app.use('/api', (_req, _res, next) => {
         next(new NotFoundError('ENDPOINT_NOT_FOUND', 'API endpoint not found.'));
     });

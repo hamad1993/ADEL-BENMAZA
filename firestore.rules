@@ -3,10 +3,10 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     // Global Default-Deny Safety Net:
-    // MILEV uses Telegram Mini App HMAC verification + Render Express Admin SDK.
-    // Direct client SDK access to Cloud Firestore documents is completely blocked
-    // so Web API keys cannot read PII or mutate balances, roles, rewards, sessions,
-    // referrals, system config, or audit logs.
+    // MILEV uses Firebase Authentication ID Tokens verified server-side on Vercel Serverless
+    // Functions via Firebase Admin SDK. Direct client SDK access to Cloud Firestore documents
+    // is completely blocked so Web API keys cannot read PII or mutate balances, roles,
+    // rewards, sessions, referrals, recovery codes, system config, or audit logs.
     match /{document=**} {
       allow read, write: if false;
     }
@@ -29,6 +29,16 @@ service cloud.firestore {
         allow get, create, update, delete: if isValidId(userId) && isValidId(notificationId) && false;
         allow list: if false;
       }
+    }
+
+    match /firebase_users/{firebaseUid} {
+      allow get, create, update, delete: if isValidId(firebaseUid) && false;
+      allow list: if false;
+    }
+
+    match /legacy_recovery_codes/{codeHash} {
+      allow get, create, update, delete: if isValidId(codeHash) && false;
+      allow list: if false;
     }
 
     match /telegram_users/{telegramUserId} {

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="milev-bg" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F214D" />
+      <stop offset="55%" stop-color="#0A1533" />
+      <stop offset="100%" stop-color="#060D1E" />
+    </linearGradient>
+    <linearGradient id="milev-gold" x1="140" y1="140" x2="372" y2="372" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE68A" />
+      <stop offset="50%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#D97706" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#milev-bg)" />
+  <circle cx="256" cy="256" r="184" stroke="#3B82F6" stroke-opacity="0.35" stroke-width="10" />
+  <circle cx="256" cy="256" r="162" stroke="#F59E0B" stroke-opacity="0.3" stroke-width="3" />
+  <path
+    d="M150 344V174L256 266L362 174V344"
+    stroke="url(#milev-gold)"
+    stroke-width="38"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <circle cx="256" cy="340" r="16" fill="#3B82F6" />
+</svg>

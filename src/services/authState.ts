@@ -16,21 +16,52 @@ export interface TelegramSignInDeps {
   authTelegram: (initData: string) => Promise<BackendAuthResponse>;
 }
 
+export interface FirebaseSessionSyncDeps {
+  syncFirebaseSession: () => Promise<BackendAuthResponse>;
+}
+
+export function formatUserHandle(user: BackendAuthResponse['user']): string {
+  if (user.username) return `@${user.username}`;
+  if (user.email) return user.email;
+  if (user.telegramUserId) return `tg_${user.telegramUserId}`;
+  return `@milev_${user.id.slice(0, 6)}`;
+}
+
+export function resolveSourceLabelKey(
+  user: BackendAuthResponse['user'],
+  authMethod?: 'firebase' | 'cookie_session'
+): TelegramAuthState['displayUser']['sourceLabelKey'] {
+  if (user.authProvider === 'google.com') {
+    return 'firebaseGoogleSource';
+  }
+  if (authMethod === 'firebase' || user.firebaseUid) {
+    return 'firebaseEmailSource';
+  }
+  return 'telegramSource';
+}
+
 export function buildVerifiedTelegramAuth(
   auth: BackendAuthResponse,
   rawInitDataPresent: boolean
 ): TelegramAuthState {
   const fullName = [auth.user.firstName, auth.user.lastName].filter(Boolean).join(' ');
+  const emailVerified = auth.emailVerified ?? auth.user.emailVerified ?? true;
   return {
-    isInsideTelegram: true,
+    isInsideTelegram: Boolean(rawInitDataPresent),
     isServerVerified: true,
     verificationMode: 'server_verified',
     rawInitDataPresent,
     displayUser: {
-      displayName: fullName || 'MILEV Pioneer',
-      handle: auth.user.username ? `@${auth.user.username}` : `tg_${auth.user.telegramUserId}`,
+      displayName: fullName || auth.user.email?.split('@')[0] || 'MILEV Pioneer',
+      handle: formatUserHandle(auth.user),
       isPremiumDemo: auth.user.isPremium,
-      sourceLabelKey: 'telegramSource',
+      sourceLabelKey: resolveSourceLabelKey(auth.user, auth.authMethod),
+      email: auth.user.email,
+      emailVerified,
+      authProvider: auth.user.authProvider,
+      telegramLinked: Boolean(auth.user.telegramUserId),
+      legacyLinkedAt: auth.user.legacyLinkedAt,
+      role: auth.user.role,
     },
   };
 }
@@ -46,6 +77,51 @@ export function buildUnauthenticatedTelegramAuth(
     isServerVerified: false,
     verificationMode: mode,
   };
+}
+
+/**
+ * Synchronizes a signed-in Firebase Auth user against /api/auth/session.
+ * Enforces verified email before granting full authenticated workspace status.
+ */
+export async function resolveFirebaseSessionSync(
+  deps: FirebaseSessionSyncDeps,
+  firebaseUserMeta: {
+    emailVerified: boolean;
+    providerId?: string | null;
+  },
+  baseAuth: TelegramAuthState
+): Promise<{
+  status: BackendAuthStatus;
+  error: string | null;
+  auth: BackendAuthResponse | null;
+  telegramAuth: TelegramAuthState;
+}> {
+  if (!firebaseUserMeta.emailVerified) {
+    return {
+      status: 'email_unverified',
+      error: null,
+      auth: null,
+      telegramAuth: buildUnauthenticatedTelegramAuth(baseAuth, 'development_fallback'),
+    };
+  }
+
+  try {
+    const auth = await deps.syncFirebaseSession();
+    return {
+      status: 'authenticated',
+      error: null,
+      auth,
+      telegramAuth: buildVerifiedTelegramAuth(auth, baseAuth.rawInitDataPresent),
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unable to verify server session.';
+    return {
+      status: 'error',
+      error: message,
+      auth: null,
+      telegramAuth: buildUnauthenticatedTelegramAuth(baseAuth, 'auth_error'),
+    };
+  }
 }
 
 /**
@@ -76,7 +152,7 @@ export async function resolveInitialSessionRestore(
         : 0;
     const message = err instanceof Error ? err.message : null;
 
-    // 401 simply means no valid cookie yet (first-time visitor, expired, or logged out)
+    // 401 simply means no valid cookie/token yet (first-time visitor, expired, or logged out)
     if (statusCode === 401) {
       return {
         status: 'unauthenticated',
@@ -159,3 +235,4 @@ export function resolveDevDemoTransition(
     telegramAuth: buildUnauthenticatedTelegramAuth(baseTelegramAuth, 'development_fallback'),
   };
 }
+

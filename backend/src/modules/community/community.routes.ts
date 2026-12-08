@@ -21,9 +21,12 @@ const uuidParamSchema = z.string().uuid();
 export function createCommunityRouter(deps: {
   repo: MilevRepository;
   requireAuth: RequestHandler;
+  requireVerifiedEmail?: RequestHandler;
   requireCsrf: RequestHandler;
 }): Router {
   const router = Router();
+  const verifiedEmailMiddleware: RequestHandler =
+    deps.requireVerifiedEmail ?? ((_req, _res, next) => next());
 
   router.get('/posts', deps.requireAuth, async (req, res, next) => {
     try {
@@ -38,6 +41,7 @@ export function createCommunityRouter(deps: {
   router.post(
     '/posts',
     deps.requireAuth,
+    verifiedEmailMiddleware,
     deps.requireCsrf,
     validateBody(createPostSchema),
     async (req, res, next) => {
@@ -52,23 +56,30 @@ export function createCommunityRouter(deps: {
     }
   );
 
-  router.post('/posts/:postId/like', deps.requireAuth, deps.requireCsrf, async (req, res, next) => {
-    try {
-      const parsedId = uuidParamSchema.safeParse(req.params.postId);
-      if (!parsedId.success) {
-        throw new BadRequestError('INVALID_POST_ID', 'Invalid post identifier.');
+  router.post(
+    '/posts/:postId/like',
+    deps.requireAuth,
+    verifiedEmailMiddleware,
+    deps.requireCsrf,
+    async (req, res, next) => {
+      try {
+        const parsedId = uuidParamSchema.safeParse(req.params.postId);
+        if (!parsedId.success) {
+          throw new BadRequestError('INVALID_POST_ID', 'Invalid post identifier.');
+        }
+        const userId = req.auth!.user.id;
+        const result = await deps.repo.toggleCommunityPostLike(userId, parsedId.data);
+        res.status(200).json(result);
+      } catch (err) {
+        next(err);
       }
-      const userId = req.auth!.user.id;
-      const result = await deps.repo.toggleCommunityPostLike(userId, parsedId.data);
-      res.status(200).json(result);
-    } catch (err) {
-      next(err);
     }
-  });
+  );
 
   router.post(
     '/posts/:postId/comments',
     deps.requireAuth,
+    verifiedEmailMiddleware,
     deps.requireCsrf,
     validateBody(createCommentSchema),
     async (req, res, next) => {
@@ -89,3 +100,4 @@ export function createCommunityRouter(deps: {
 
   return router;
 }
+

@@ -11,17 +11,33 @@ import {
   setSessionCookie,
 } from '../../security/session.js';
 import { verifyTelegramInitData } from '../../security/telegramAuth.js';
-import { ServiceUnavailableError } from '../../utils/errors.js';
+import { BadRequestError, NotFoundError, ServiceUnavailableError } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
 
 const telegramAuthBodySchema = z.object({
   initData: z.string().trim().min(1).max(8192),
 });
 
-function toPublicUser(user: UserRecord) {
+const linkLegacyBodySchema = z
+  .object({
+    recoveryCode: z.string().trim().min(4).max(128).optional(),
+    telegramInitData: z.string().trim().min(1).max(8192).optional(),
+  })
+  .strict()
+  .refine((data) => Boolean(data.recoveryCode || data.telegramInitData), {
+    message: 'Either recoveryCode or telegramInitData is required.',
+  });
+
+export function toPublicUser(user: UserRecord) {
   return {
     id: user.id,
+    firebaseUid: user.firebaseUid ?? null,
     telegramUserId: user.telegramUserId,
+    email: user.email ?? null,
+    emailVerified: user.emailVerified ?? null,
+    authProvider: user.authProvider ?? (user.telegramUserId ? 'telegram_legacy' : 'password'),
+    photoUrl: user.photoUrl ?? null,
+    legacyLinkedAt: user.legacyLinkedAt ?? null,
     username: user.username,
     firstName: user.firstName,
     lastName: user.lastName,
@@ -37,10 +53,52 @@ export function createAuthRouter(deps: {
   config: AppConfig;
   repo: MilevRepository;
   requireAuth: RequestHandler;
+  requireVerifiedEmail?: RequestHandler;
   requireCsrf: RequestHandler;
   authRateLimit: RequestHandler;
 }): Router {
   const router = Router();
+  const verifiedEmailMiddleware: RequestHandler =
+    deps.requireVerifiedEmail ?? ((_req, _res, next) => next());
+
+  const handleSessionSync: RequestHandler = async (req, res, next) => {
+    try {
+      const { user, authType, emailVerified } = req.auth!;
+      const [preferences, rewardProgress, balance, referralSummary] = await Promise.all([
+        deps.repo.getPreferences(user.id),
+        deps.repo.getRewardProgress(user.id),
+        deps.repo.getBalance ? deps.repo.getBalance(user.id) : Promise.resolve(null),
+        deps.repo.getReferralSummary ? deps.repo.getReferralSummary(user.id) : Promise.resolve(null),
+      ]);
+
+      res.status(200).json({
+        verificationMode: 'server_verified',
+        authMethod: authType,
+        emailVerified: emailVerified ?? user.emailVerified ?? true,
+        user: toPublicUser(user),
+        preferences: {
+          theme: preferences.theme,
+          language: preferences.language,
+          notificationsEnabled: preferences.notificationsEnabled,
+          soundEnabled: preferences.soundEnabled,
+          batterySaver: preferences.batterySaver,
+          hideBalances: preferences.hideBalances,
+          updatedAt: preferences.updatedAt,
+        },
+        summary: {
+          xp: rewardProgress.xp,
+          streakDays: rewardProgress.streakDays,
+          ...(balance ? { milevBalance: balance.milevBalance } : {}),
+          ...(referralSummary ? { referralCode: referralSummary.referralCode } : {}),
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  router.post('/session', deps.authRateLimit, deps.requireAuth, handleSessionSync);
+  router.get('/session', deps.requireAuth, handleSessionSync);
 
   router.post(
     '/telegram',
@@ -118,14 +176,85 @@ export function createAuthRouter(deps: {
     }
   );
 
+  router.post(
+    '/link-legacy',
+    deps.authRateLimit,
+    deps.requireAuth,
+    verifiedEmailMiddleware,
+    deps.requireCsrf,
+    validateBody(linkLegacyBodySchema),
+    async (req, res, next) => {
+      try {
+        if (!deps.repo.linkLegacyTelegramAccount) {
+          throw new NotFoundError(
+            'FEATURE_UNAVAILABLE',
+            'Legacy account linking is not enabled on this store.'
+          );
+        }
+
+        const { recoveryCode, telegramInitData } = req.body as z.infer<typeof linkLegacyBodySchema>;
+        let verifiedTelegramUserId: number | undefined;
+
+        if (telegramInitData) {
+          if (!deps.config.telegramBotToken) {
+            throw new ServiceUnavailableError(
+              'TELEGRAM_AUTH_UNCONFIGURED',
+              'Telegram verification is not configured on this server; please use a legacy recovery code.'
+            );
+          }
+          const verified = verifyTelegramInitData(telegramInitData, {
+            botToken: deps.config.telegramBotToken,
+            maxAgeSeconds: deps.config.initDataMaxAgeSeconds,
+          });
+          verifiedTelegramUserId = verified.user.id;
+        }
+
+        if (!recoveryCode && !verifiedTelegramUserId) {
+          throw new BadRequestError(
+            'INVALID_LEGACY_LINK_INPUT',
+            'A legacy recovery code or verified Telegram proof is required.'
+          );
+        }
+
+        const result = await deps.repo.linkLegacyTelegramAccount(req.auth!.user.id, {
+          recoveryCode,
+          verifiedTelegramUserId,
+        });
+
+        res.status(200).json({
+          linked: result.linked,
+          alreadyLinked: result.alreadyLinked,
+          user: toPublicUser(result.user),
+          preferences: {
+            theme: result.preferences.theme,
+            language: result.preferences.language,
+            notificationsEnabled: result.preferences.notificationsEnabled,
+            soundEnabled: result.preferences.soundEnabled,
+            batterySaver: result.preferences.batterySaver,
+            hideBalances: result.preferences.hideBalances,
+            updatedAt: result.preferences.updatedAt,
+          },
+          milevBalance: result.milevBalance,
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   router.get('/me', deps.requireAuth, async (req, res, next) => {
     try {
-      const { user, session } = req.auth!;
+      const { user, session, authType, emailVerified } = req.auth!;
       const preferences = await deps.repo.getPreferences(user.id);
-      const csrfToken = deriveSessionCsrfToken(session.tokenHash, deps.config.sessionSecret);
+      const csrfToken =
+        authType === 'cookie_session' && session
+          ? deriveSessionCsrfToken(session.tokenHash, deps.config.sessionSecret)
+          : null;
 
       res.status(200).json({
         verificationMode: 'server_verified',
+        authMethod: authType,
+        emailVerified: emailVerified ?? user.emailVerified ?? true,
         user: toPublicUser(user),
         preferences: {
           theme: preferences.theme,
@@ -144,11 +273,13 @@ export function createAuthRouter(deps: {
 
   router.post('/logout', deps.requireAuth, deps.requireCsrf, async (req, res, next) => {
     try {
-      const { session, user } = req.auth!;
-      await deps.repo.revokeSession(session.id);
+      const { session, user, authType } = req.auth!;
+      if (authType === 'cookie_session' && session) {
+        await deps.repo.revokeSession(session.id);
+      }
       clearSessionCookie(req, res, deps.config.nodeEnv === 'production');
 
-      logger.info('Session logged out', { userId: user.id });
+      logger.info('Session logged out', { userId: user.id, authType });
       res.status(200).json({ ok: true });
     } catch (err) {
       next(err);
@@ -157,3 +288,4 @@ export function createAuthRouter(deps: {
 
   return router;
 }
+

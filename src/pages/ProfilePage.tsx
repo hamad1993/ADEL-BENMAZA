@@ -3,10 +3,13 @@ import {
   BadgeCheck,
   BatteryCharging,
   Bell,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Crown,
   HelpCircle,
+  Link2,
+  Loader2,
   Lock,
   Settings,
   ShieldCheck,
@@ -26,6 +29,8 @@ export const ProfilePage: React.FC = () => {
     retryBackendAuth,
     exitDevDemoMode,
     logoutSession,
+    linkLegacyAccount,
+    showToast,
     xp,
     transactions,
     settings,
@@ -35,7 +40,43 @@ export const ProfilePage: React.FC = () => {
   const { t, isRtl, formatNum } = useTranslation();
 
   const [sheet, setSheet] = useState<'account' | 'security' | 'help' | null>(null);
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [isLinkingLegacy, setIsLinkingLegacy] = useState(false);
+  const [legacyError, setLegacyError] = useState<string | null>(null);
+  const [legacySuccess, setLegacySuccess] = useState(false);
   const ChevronIcon = isRtl ? ChevronLeft : ChevronRight;
+
+  const resolveSourceLabel = () => {
+    switch (telegramAuth.displayUser.sourceLabelKey) {
+      case 'firebaseGoogleSource':
+        return t.common.firebaseGoogle;
+      case 'firebaseEmailSource':
+        return t.common.firebaseEmail;
+      case 'telegramSource':
+        return t.common.telegramWebApp;
+      default:
+        return t.common.unverifiedClient;
+    }
+  };
+
+  const handleLinkLegacySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = recoveryCode.trim();
+    if (!clean || isLinkingLegacy) return;
+    setLegacyError(null);
+    setLegacySuccess(false);
+    setIsLinkingLegacy(true);
+    try {
+      await linkLegacyAccount({ recoveryCode: clean });
+      setRecoveryCode('');
+      setLegacySuccess(true);
+      showToast(t.profile.accountSheet.linkLegacySuccess);
+    } catch (err) {
+      setLegacyError(err instanceof Error ? err.message : t.auth.authErrorTitle);
+    } finally {
+      setIsLinkingLegacy(false);
+    }
+  };
 
   return (
     <div>
@@ -206,6 +247,16 @@ export const ProfilePage: React.FC = () => {
             </div>
           )}
           <div className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+            {telegramAuth.displayUser.email && (
+              <div className="py-2.5 flex justify-between gap-3">
+                <span className="text-slate-500 dark:text-slate-400">
+                  {t.profile.accountSheet.email}
+                </span>
+                <span dir="ltr" className="font-mono-num text-xs truncate">
+                  {telegramAuth.displayUser.email}
+                </span>
+              </div>
+            )}
             <div className="py-2.5 flex justify-between gap-3">
               <span className="text-slate-500 dark:text-slate-400">
                 {t.profile.accountSheet.handle}
@@ -218,10 +269,34 @@ export const ProfilePage: React.FC = () => {
               <span className="text-slate-500 dark:text-slate-400">
                 {t.profile.accountSheet.source}
               </span>
+              <span className="text-end text-xs font-medium">{resolveSourceLabel()}</span>
+            </div>
+            {telegramAuth.displayUser.email && (
+              <div className="py-2.5 flex justify-between gap-3">
+                <span className="text-slate-500 dark:text-slate-400">
+                  {t.profile.accountSheet.emailStatus}
+                </span>
+                <span
+                  className={`text-end text-xs font-semibold ${
+                    telegramAuth.displayUser.emailVerified
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {telegramAuth.displayUser.emailVerified
+                    ? t.common.emailVerifiedBadge
+                    : t.common.emailUnverifiedBadge}
+                </span>
+              </div>
+            )}
+            <div className="py-2.5 flex justify-between gap-3">
+              <span className="text-slate-500 dark:text-slate-400">
+                {t.profile.accountSheet.legacyTelegramStatus}
+              </span>
               <span className="text-end text-xs font-medium">
-                {telegramAuth.displayUser.sourceLabelKey === 'telegramSource'
-                  ? t.common.telegramWebApp
-                  : t.common.unverifiedClient}
+                {telegramAuth.displayUser.telegramLinked
+                  ? t.profile.accountSheet.legacyLinked
+                  : t.profile.accountSheet.legacyNotLinked}
               </span>
             </div>
             <div className="py-2.5 flex justify-between gap-3">
@@ -247,6 +322,45 @@ export const ProfilePage: React.FC = () => {
               </span>
             </div>
           </div>
+
+          {backendAuthStatus === 'authenticated' && !telegramAuth.displayUser.telegramLinked && (
+            <form
+              onSubmit={handleLinkLegacySubmit}
+              className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#081024] border border-slate-200 dark:border-slate-800 space-y-2.5"
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+                <Link2 className="w-4 h-4 text-blue-500 shrink-0" />
+                <span>{t.profile.accountSheet.linkLegacyTitle}</span>
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                {t.profile.accountSheet.linkLegacyDesc}
+              </p>
+              <input
+                type="text"
+                dir="ltr"
+                value={recoveryCode}
+                onChange={(e) => setRecoveryCode(e.target.value)}
+                placeholder={t.profile.accountSheet.recoveryCodePlaceholder}
+                aria-label={t.profile.accountSheet.recoveryCodeLabel}
+                className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#0D1833] border border-slate-200 dark:border-slate-700 text-xs font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              {legacyError && <p className="text-[11px] text-rose-500 font-medium">{legacyError}</p>}
+              {legacySuccess && (
+                <div className="flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t.profile.accountSheet.linkLegacySuccess}</span>
+                </div>
+              )}
+              <button
+                type="submit"
+                disabled={isLinkingLegacy || !recoveryCode.trim()}
+                className="w-full min-h-[42px] rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                {isLinkingLegacy && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+                <span>{t.profile.accountSheet.linkLegacySubmit}</span>
+              </button>
+            </form>
+          )}
 
           {backendAuthStatus === 'authenticated' && (
             <button

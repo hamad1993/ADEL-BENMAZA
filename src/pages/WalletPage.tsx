@@ -24,7 +24,7 @@ export const WalletPage: React.FC = () => {
     assets,
     transactions,
     settings,
-    simulateSend,
+    sendMilevTransfer,
     showToast,
     pendingWalletAction,
     clearPendingWalletAction,
@@ -41,6 +41,7 @@ export const WalletPage: React.FC = () => {
   const [recipient, setRecipient] = useState('');
   const [amountInput, setAmountInput] = useState('');
   const [sendError, setSendError] = useState<string | null>(null);
+  const [isSending, setIsSending] = useState(false);
 
   useEffect(() => {
     if (pendingWalletAction === 'send') {
@@ -66,23 +67,29 @@ export const WalletPage: React.FC = () => {
     window.setTimeout(() => setCopied(false), 1800);
   };
 
-  const handleSendSubmit = (e: React.FormEvent) => {
+  const handleSendSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSending) return;
     const numeric = Number(amountInput);
     if (!Number.isFinite(numeric) || numeric <= 0) {
       setSendError(t.wallet.invalidAmount);
       return;
     }
-    const ok = simulateSend(sendSymbol, recipient.trim() || '@demo_friend', numeric);
-    if (!ok) {
-      setSendError(t.wallet.invalidAmount);
-      return;
-    }
     setSendError(null);
-    setAmountInput('');
-    setRecipient('');
-    setSendOpen(false);
-    showToast(t.wallet.sendSuccess);
+    setIsSending(true);
+    try {
+      const result = await sendMilevTransfer(sendSymbol, recipient.trim() || '@demo_friend', numeric);
+      if (!result.ok) {
+        setSendError(result.error ?? t.wallet.invalidAmount);
+        return;
+      }
+      setAmountInput('');
+      setRecipient('');
+      setSendOpen(false);
+      showToast(t.wallet.sendSuccess);
+    } finally {
+      setIsSending(false);
+    }
   };
 
   const getCounterpartyLabel = (tx: (typeof transactions)[number]) => {
@@ -394,9 +401,10 @@ export const WalletPage: React.FC = () => {
 
           <button
             type="submit"
-            className="w-full min-h-[48px] rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 text-slate-950 font-bold text-sm hover:from-amber-400 hover:to-yellow-400 transition-colors"
+            disabled={isSending}
+            className="w-full min-h-[48px] rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 text-slate-950 font-bold text-sm hover:from-amber-400 hover:to-yellow-400 disabled:opacity-60 transition-colors"
           >
-            {t.wallet.sendSubmit}
+            {isSending ? t.common.loading : t.wallet.sendSubmit}
           </button>
         </form>
       </BottomSheet>

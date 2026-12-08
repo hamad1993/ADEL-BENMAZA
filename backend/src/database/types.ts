@@ -3,13 +3,19 @@ export type LanguagePreference = 'en' | 'fr' | 'ar';
 
 export interface UserRecord {
   id: string;
-  telegramUserId: number;
+  firebaseUid?: string | null;
+  telegramUserId: number | null;
   username: string | null;
+  email?: string | null;
+  emailVerified?: boolean;
+  authProvider?: string | null;
+  photoUrl?: string | null;
   firstName: string;
   lastName: string | null;
   languageCode: string | null;
   isPremium: boolean;
   role: string;
+  legacyLinkedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string;
@@ -169,6 +175,38 @@ export interface AdminAuditLogRecord {
   createdAt: string;
 }
 
+export interface LegacyRecoveryCodeIssueResult {
+  code: string;
+  codeHash: string;
+  targetUserId: string;
+  telegramUserId: number;
+  expiresAt: string;
+}
+
+export interface LinkLegacyAccountResult {
+  linked: boolean;
+  alreadyLinked: boolean;
+  user: UserRecord;
+  preferences: UserPreferencesRecord;
+  milevBalance: number;
+}
+
+export interface UpsertFirebaseUserInput {
+  firebaseUid: string;
+  email: string | null;
+  emailVerified: boolean;
+  displayName: string | null;
+  photoUrl: string | null;
+  signInProvider: string | null;
+  languageCode?: string | null;
+}
+
+export interface UpsertFirebaseUserResult {
+  user: UserRecord;
+  preferences: UserPreferencesRecord;
+  isNewUser: boolean;
+}
+
 export interface UpsertTelegramUserInput {
   telegramUserId: number;
   username: string | null;
@@ -205,6 +243,16 @@ export interface UpdatePreferencesInput {
 export interface MilevRepository {
   readonly kind: 'firestore' | 'postgres' | 'memory';
   healthCheck(): Promise<boolean>;
+  upsertFirebaseUser?(input: UpsertFirebaseUserInput): Promise<UpsertFirebaseUserResult>;
+  issueLegacyRecoveryCode?(
+    actorUserId: string,
+    targetUserIdOrTelegramId: string | number,
+    ttlMinutes?: number
+  ): Promise<LegacyRecoveryCodeIssueResult>;
+  linkLegacyTelegramAccount?(
+    firebaseUid: string,
+    proof: { recoveryCode?: string; verifiedTelegramUserId?: number }
+  ): Promise<LinkLegacyAccountResult>;
   upsertTelegramUser(input: UpsertTelegramUserInput): Promise<UpsertTelegramUserResult>;
   getUserById(userId: string): Promise<UserRecord | null>;
   createSession(input: CreateSessionInput): Promise<SessionRecord>;

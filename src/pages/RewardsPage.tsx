@@ -17,23 +17,59 @@ import { useApp } from '../contexts/AppContext';
 import { useTranslation } from '../hooks/useTranslation';
 
 export const RewardsPage: React.FC = () => {
-  const { tasks, achievements, transactions, dailyClaimed, xp, claimDailyBonus, completeTask, showToast } =
-    useApp();
+  const {
+    tasks,
+    achievements,
+    transactions,
+    dailyClaimed,
+    xp,
+    referralCode,
+    totalReferrals,
+    referredByUserId,
+    backendAuthStatus,
+    claimDailyBonus,
+    completeTask,
+    applyReferralCode,
+    showToast,
+  } = useApp();
   const { t, formatNum, formatTime } = useTranslation();
   const [giftImgError, setGiftImgError] = useState(false);
   const [copiedRef, setCopiedRef] = useState(false);
+  const [inviteCodeInput, setInviteCodeInput] = useState('');
+  const [inviteSubmitting, setInviteSubmitting] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
 
   const rewardHistory = transactions.filter((tx) => tx.type === 'reward');
+  const activeReferralCode =
+    backendAuthStatus === 'authenticated' && referralCode ? referralCode : t.rewards.referralCode;
 
   const handleCopyReferral = async () => {
     try {
-      await navigator.clipboard.writeText(t.rewards.referralCode);
+      await navigator.clipboard.writeText(activeReferralCode);
     } catch {
       // ignore
     }
     setCopiedRef(true);
     showToast(t.common.copied);
     window.setTimeout(() => setCopiedRef(false), 1800);
+  };
+
+  const handleApplyReferral = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = inviteCodeInput.trim();
+    if (!code || inviteSubmitting) return;
+    setInviteError(null);
+    setInviteSubmitting(true);
+    try {
+      const res = await applyReferralCode(code);
+      if (!res.ok) {
+        setInviteError(res.error ?? t.common.errorSimulated);
+        return;
+      }
+      setInviteCodeInput('');
+    } finally {
+      setInviteSubmitting(false);
+    }
   };
 
   const getTaskIcon = (platform: string) => {
@@ -199,7 +235,9 @@ export const RewardsPage: React.FC = () => {
                   </h3>
                 </div>
                 <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                  {t.rewards.invitedCount}
+                  {backendAuthStatus === 'authenticated'
+                    ? formatNum(totalReferrals)
+                    : t.rewards.invitedCount}
                 </span>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400">
@@ -211,13 +249,53 @@ export const RewardsPage: React.FC = () => {
                 className="w-full min-h-[44px] px-3.5 rounded-xl bg-slate-100 dark:bg-[#081024] border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-mono-num"
               >
                 <span dir="ltr" className="text-slate-800 dark:text-slate-200">
-                  {t.rewards.referralCode}
+                  {activeReferralCode}
                 </span>
                 <span className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 font-sans font-semibold">
                   {copiedRef ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                   {copiedRef ? t.common.copied : t.common.copy}
                 </span>
               </button>
+
+              {backendAuthStatus === 'authenticated' && !referredByUserId && (
+                <form
+                  onSubmit={handleApplyReferral}
+                  className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2"
+                >
+                  <label
+                    htmlFor="milev-apply-referral"
+                    className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    {t.rewards.applyReferralTitle}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="milev-apply-referral"
+                      type="text"
+                      dir="ltr"
+                      value={inviteCodeInput}
+                      onChange={(e) => setInviteCodeInput(e.target.value)}
+                      placeholder={t.rewards.applyReferralPlaceholder}
+                      className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl bg-slate-50 dark:bg-[#081024] border border-slate-200 dark:border-slate-700 text-xs font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={inviteSubmitting || !inviteCodeInput.trim()}
+                      className="min-h-[40px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-semibold whitespace-nowrap transition-colors"
+                    >
+                      {t.rewards.applyReferralSubmit}
+                    </button>
+                  </div>
+                  {inviteError && <p className="text-[11px] text-rose-500 font-medium">{inviteError}</p>}
+                </form>
+              )}
+
+              {backendAuthStatus === 'authenticated' && referredByUserId && (
+                <div className="pt-2 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t.rewards.alreadyAppliedNotice}</span>
+                </div>
+              )}
             </section>
           </div>
         </div>

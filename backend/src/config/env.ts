@@ -190,12 +190,9 @@ export function loadConfig(envSource: NodeJS.ProcessEnv = process.env): AppConfi
         'Production configuration error: Firebase Admin credentials (FIREBASE_SERVICE_ACCOUNT_JSON or FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY or GOOGLE_APPLICATION_CREDENTIALS) are required for Firestore.'
       );
     }
-    if (!telegramBotToken) {
-      throw new Error('Production configuration error: TELEGRAM_BOT_TOKEN is required.');
-    }
-    if (rawSessionSecret.length < 32) {
+    if (rawSessionSecret.length > 0 && rawSessionSecret.length < 32) {
       throw new Error(
-        'Production configuration error: SESSION_SECRET must be at least 32 characters.'
+        'Production configuration error: SESSION_SECRET must be at least 32 characters when set.'
       );
     }
     if (appOrigins.length === 0) {
@@ -203,8 +200,7 @@ export function loadConfig(envSource: NodeJS.ProcessEnv = process.env): AppConfi
     }
   }
 
-  // In non-production environments when SESSION_SECRET is unset, generate an ephemeral
-  // per-process secret in memory so no hardcoded fallback ever exists in source code.
+  // Generate an ephemeral secret when SESSION_SECRET is unset (Firebase Bearer tokens do not use cookie signing).
   const sessionSecret =
     rawSessionSecret.length >= 32
       ? rawSessionSecret

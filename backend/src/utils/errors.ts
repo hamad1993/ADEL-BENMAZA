@@ -30,9 +30,21 @@ export class ForbiddenError extends AppError {
   }
 }
 
+export class MethodNotAllowedError extends AppError {
+  constructor(code = 'METHOD_NOT_ALLOWED', message = 'Method not allowed.') {
+    super(405, code, message);
+  }
+}
+
 export class NotFoundError extends AppError {
   constructor(code = 'NOT_FOUND', message = 'Resource not found.') {
     super(404, code, message);
+  }
+}
+
+export class ConflictError extends AppError {
+  constructor(code = 'CONFLICT', message = 'Resource state conflict.') {
+    super(409, code, message);
   }
 }
 

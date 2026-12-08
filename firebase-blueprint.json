@@ -2,11 +2,17 @@
   "entities": {
     "User": {
       "title": "User",
-      "description": "Verified Telegram pioneer profile, server-controlled RBAC role, referral code, and authoritative MILEV balance.",
+      "description": "Verified MILEV pioneer profile linked to Firebase Auth (and optional legacy Telegram account), server-controlled RBAC role, referral code, and authoritative MILEV balance.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "firebaseUid": { "type": "string", "maxLength": 128 },
         "telegramUserId": { "type": "number" },
+        "email": { "type": "string", "maxLength": 256 },
+        "emailVerified": { "type": "boolean" },
+        "authProvider": { "type": "string", "enum": ["google", "password", "telegram"] },
+        "photoUrl": { "type": "string", "maxLength": 512 },
+        "legacyLinkedAt": { "type": "string", "format": "date-time" },
         "username": { "type": "string", "maxLength": 64 },
         "firstName": { "type": "string", "maxLength": 128 },
         "lastName": { "type": "string", "maxLength": 128 },
@@ -22,7 +28,35 @@
         "updatedAt": { "type": "string", "format": "date-time" },
         "lastLoginAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "telegramUserId", "firstName", "isPremium", "role", "milevBalance", "createdAt", "updatedAt", "lastLoginAt"]
+      "required": ["id", "firstName", "isPremium", "role", "milevBalance", "createdAt", "updatedAt", "lastLoginAt"]
+    },
+    "FirebaseUserIndex": {
+      "title": "FirebaseUserIndex",
+      "description": "O(1) lookup mapping Firebase Auth UID to internal MILEV user UUID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "firebaseUid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 256 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "firebaseUid", "updatedAt"]
+    },
+    "LegacyRecoveryCode": {
+      "title": "LegacyRecoveryCode",
+      "description": "Hashed one-time recovery code binding an older Telegram MILEV user to an authenticated Firebase account.",
+      "type": "object",
+      "properties": {
+        "codeHash": { "type": "string", "maxLength": 128 },
+        "legacyUserId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "telegramUserId": { "type": "number" },
+        "createdByAdminUserId": { "type": "string", "maxLength": 64 },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "redeemedAt": { "type": "string", "format": "date-time" },
+        "redeemedByFirebaseUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["codeHash", "legacyUserId", "createdByAdminUserId", "expiresAt", "createdAt"]
     },
     "TelegramUserIndex": {
       "title": "TelegramUserIndex",
@@ -270,6 +304,14 @@
     "/users/{userId}/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/Notification" },
       "description": "Per-user notification subcollection."
+    },
+    "/firebase_users/{firebaseUid}": {
+      "schema": { "$ref": "#/entities/FirebaseUserIndex" },
+      "description": "Firebase Auth UID to internal user UUID index."
+    },
+    "/legacy_recovery_codes/{codeHash}": {
+      "schema": { "$ref": "#/entities/LegacyRecoveryCode" },
+      "description": "One-time cryptographic recovery codes for linking legacy Telegram MILEV accounts."
     },
     "/telegram_users/{telegramUserId}": {
       "schema": { "$ref": "#/entities/TelegramUserIndex" },

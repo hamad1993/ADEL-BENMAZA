@@ -29,6 +29,16 @@ export function createRequireCsrfMiddleware(config: AppConfig) {
       }
     }
 
+    if (req.auth.authType === 'firebase') {
+      next();
+      return;
+    }
+
+    if (!req.auth.session) {
+      next(new UnauthorizedError('SESSION_MISSING', 'Active session is required.'));
+      return;
+    }
+
     const csrfToken = req.headers['x-csrf-token'];
     if (typeof csrfToken !== 'string' || csrfToken.length < 20 || csrfToken.length > 256) {
       next(new ForbiddenError('CSRF_TOKEN_MISSING', 'Missing CSRF protection token.'));

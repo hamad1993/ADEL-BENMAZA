@@ -16,7 +16,7 @@ export const updatePreferencesSchema = z
 });
 export function createPreferencesRouter(deps) {
     const router = Router();
-    router.patch('/me/preferences', deps.requireAuth, deps.requireCsrf, validateBody(updatePreferencesSchema), async (req, res, next) => {
+    const updateHandler = async (req, res, next) => {
         try {
             const userId = req.auth.user.id;
             const patch = req.body;
@@ -36,6 +36,8 @@ export function createPreferencesRouter(deps) {
         catch (err) {
             next(err);
         }
-    });
+    };
+    router.patch('/me/preferences', deps.requireAuth, deps.requireCsrf, validateBody(updatePreferencesSchema), updateHandler);
+    router.patch('/preferences', deps.requireAuth, deps.requireCsrf, validateBody(updatePreferencesSchema), updateHandler);
     return router;
 }

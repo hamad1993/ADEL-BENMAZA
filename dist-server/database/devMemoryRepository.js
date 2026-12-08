@@ -1,6 +1,17 @@
 import crypto from 'node:crypto';
-import { BadRequestError, NotFoundError } from '../utils/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../utils/errors.js';
 import { DEFAULT_ACHIEVEMENTS, isSameUtcDay, } from './types.js';
+function formatDevHandle(user) {
+    if (user.username && user.username.trim().length > 0)
+        return `@${user.username.trim()}`;
+    if (typeof user.telegramUserId === 'number' && Number.isFinite(user.telegramUserId)) {
+        return `tg_${user.telegramUserId}`;
+    }
+    if (user.email && user.email.includes('@')) {
+        return `@${user.email.split('@')[0].slice(0, 18)}`;
+    }
+    return `@pioneer_${user.id.slice(0, 6)}`;
+}
 /**
  * Explicitly development/test-only in-memory repository.
  * Used ONLY when NODE_ENV !== 'production' and neither Firebase Admin nor DATABASE_URL is configured.
@@ -10,6 +21,8 @@ export class DevMemoryRepository {
     kind = 'memory';
     usersById = new Map();
     userIdByTelegramId = new Map();
+    userIdByFirebaseUid = new Map();
+    legacyRecoveryCodes = new Map();
     preferencesByUserId = new Map();
     sessionsById = new Map();
     sessionIdByTokenHash = new Map();
@@ -203,6 +216,277 @@ export class DevMemoryRepository {
         ]);
         return { user, preferences, isNewUser: true };
     }
+    async upsertFirebaseUser(input) {
+        const now = new Date().toISOString();
+        const existingId = this.userIdByFirebaseUid.get(input.firebaseUid);
+        if (existingId) {
+            const existing = this.usersById.get(existingId);
+            if (existing) {
+                const updated = {
+                    ...existing,
+                    firebaseUid: input.firebaseUid,
+                    email: input.email ?? existing.email ?? null,
+                    emailVerified: input.emailVerified,
+                    authProvider: input.signInProvider ?? existing.authProvider ?? 'firebase',
+                    photoUrl: input.photoUrl ?? existing.photoUrl ?? null,
+                    updatedAt: now,
+                    lastLoginAt: now,
+                };
+                this.usersById.set(existing.id, updated);
+                const preferences = await this.getPreferences(existing.id);
+                return { user: updated, preferences, isNewUser: false };
+            }
+        }
+        const id = input.firebaseUid;
+        const rawName = (input.displayName || '').trim();
+        const nameParts = rawName
+            ? rawName.split(/\s+/)
+            : [input.email ? input.email.split('@')[0] : 'MILEV Pioneer'];
+        const user = {
+            id,
+            firebaseUid: input.firebaseUid,
+            telegramUserId: null,
+            username: null,
+            email: input.email,
+            emailVerified: input.emailVerified,
+            authProvider: input.signInProvider ?? 'password',
+            photoUrl: input.photoUrl,
+            firstName: nameParts[0] || 'Pioneer',
+            lastName: nameParts.length > 1 ? nameParts.slice(1).join(' ') : null,
+            languageCode: input.languageCode ?? null,
+            isPremium: false,
+            role: 'pioneer',
+            createdAt: now,
+            updatedAt: now,
+            lastLoginAt: now,
+        };
+        const initialLang = input.languageCode === 'ar' || input.languageCode === 'fr' ? input.languageCode : 'en';
+        const preferences = {
+            userId: id,
+            theme: 'dark',
+            language: initialLang,
+            notificationsEnabled: true,
+            soundEnabled: false,
+            batterySaver: false,
+            hideBalances: false,
+            updatedAt: now,
+        };
+        const referralCode = `MILEV-${crypto
+            .createHash('sha256')
+            .update(id)
+            .digest('hex')
+            .slice(0, 8)
+            .toUpperCase()}`;
+        this.usersById.set(id, user);
+        this.userIdByFirebaseUid.set(input.firebaseUid, id);
+        this.preferencesByUserId.set(id, preferences);
+        this.balancesByUserId.set(id, { userId: id, milevBalance: 150, updatedAt: now });
+        this.referralCodeByUserId.set(id, referralCode);
+        this.userIdByReferralCode.set(referralCode, id);
+        this.referralStatsByUserId.set(id, { count: 0, earnedMilev: 0 });
+        this.notificationsByUserId.set(id, [
+            {
+                id: crypto.randomUUID(),
+                userId: id,
+                titleKey: 'welcome',
+                bodyKey: 'welcomeBody',
+                category: 'system',
+                read: false,
+                createdAt: now,
+            },
+        ]);
+        this.rewardsByUserId.set(id, {
+            userId: id,
+            xp: 320,
+            streakDays: 5,
+            lastDailyClaimAt: null,
+            dailyClaimed: false,
+            completedTaskIds: [],
+            achievements: DEFAULT_ACHIEVEMENTS.map((a) => ({ ...a })),
+            updatedAt: now,
+        });
+        this.activitiesByUserId.set(id, [
+            {
+                id: crypto.randomUUID(),
+                userId: id,
+                eventType: 'receive',
+                titleKey: 'receive',
+                counterparty: '@user_123',
+                counterpartyKey: null,
+                taskPlatform: null,
+                amount: 50,
+                symbol: 'MILEV',
+                status: 'demo_completed',
+                createdAt: now,
+            },
+            {
+                id: crypto.randomUUID(),
+                userId: id,
+                eventType: 'reward',
+                titleKey: 'reward',
+                counterparty: '',
+                counterpartyKey: 'rewardsCenter',
+                taskPlatform: null,
+                amount: 100,
+                symbol: 'MILEV',
+                status: 'demo_completed',
+                createdAt: now,
+            },
+        ]);
+        return { user, preferences, isNewUser: true };
+    }
+    async issueLegacyRecoveryCode(actorUserId, targetUserIdOrTelegramId, ttlMinutes = 30) {
+        const targetId = typeof targetUserIdOrTelegramId === 'number' || /^\d+$/.test(String(targetUserIdOrTelegramId))
+            ? this.userIdByTelegramId.get(Number(targetUserIdOrTelegramId))
+            : String(targetUserIdOrTelegramId).trim();
+        if (!targetId) {
+            throw new NotFoundError('LEGACY_USER_NOT_FOUND', 'Target legacy account was not found.');
+        }
+        const targetUser = this.usersById.get(targetId);
+        if (!targetUser || typeof targetUser.telegramUserId !== 'number') {
+            throw new NotFoundError('LEGACY_USER_NOT_FOUND', 'Target legacy account was not found.');
+        }
+        const raw = crypto.randomBytes(6).toString('hex').toUpperCase();
+        const code = `MLV-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}`;
+        const codeHash = crypto.createHash('sha256').update(code).digest('hex');
+        const now = new Date();
+        const expiresAt = new Date(now.getTime() + Math.max(5, ttlMinutes) * 60_000).toISOString();
+        this.legacyRecoveryCodes.set(codeHash, {
+            codeHash,
+            targetUserId: targetId,
+            telegramUserId: targetUser.telegramUserId,
+            expiresAt,
+            usedAt: null,
+            usedByFirebaseUid: null,
+        });
+        this.auditLogs.unshift({
+            id: crypto.randomUUID(),
+            actorUserId,
+            action: 'ISSUE_LEGACY_RECOVERY_CODE',
+            targetType: 'user',
+            targetId,
+            metadata: { telegramUserId: targetUser.telegramUserId, expiresAt },
+            createdAt: now.toISOString(),
+        });
+        return {
+            code,
+            codeHash,
+            targetUserId: targetId,
+            telegramUserId: targetUser.telegramUserId,
+            expiresAt,
+        };
+    }
+    async linkLegacyTelegramAccount(firebaseUid, proof) {
+        const currentUserId = this.userIdByFirebaseUid.get(firebaseUid);
+        if (!currentUserId) {
+            throw new NotFoundError('USER_NOT_FOUND', 'Active Firebase account profile not found.');
+        }
+        const now = new Date().toISOString();
+        let legacyUserId;
+        let usedHash = null;
+        if (proof.recoveryCode) {
+            usedHash = crypto
+                .createHash('sha256')
+                .update(proof.recoveryCode.trim().toUpperCase())
+                .digest('hex');
+            const rec = this.legacyRecoveryCodes.get(usedHash);
+            if (!rec) {
+                throw new NotFoundError('INVALID_RECOVERY_CODE', 'Recovery code is invalid or expired.');
+            }
+            if (rec.usedAt) {
+                throw new ConflictError('RECOVERY_CODE_USED', 'This recovery code has already been used.');
+            }
+            if (new Date(rec.expiresAt).getTime() <= Date.now()) {
+                throw new BadRequestError('RECOVERY_CODE_EXPIRED', 'This recovery code has expired.');
+            }
+            legacyUserId = rec.targetUserId;
+        }
+        else if (typeof proof.verifiedTelegramUserId === 'number') {
+            legacyUserId = this.userIdByTelegramId.get(proof.verifiedTelegramUserId);
+        }
+        else {
+            throw new BadRequestError('LEGACY_PROOF_REQUIRED', 'Recovery proof is required.');
+        }
+        if (!legacyUserId) {
+            throw new NotFoundError('LEGACY_USER_NOT_FOUND', 'Target legacy account not found.');
+        }
+        const legacyUser = this.usersById.get(legacyUserId);
+        if (!legacyUser) {
+            throw new NotFoundError('LEGACY_USER_NOT_FOUND', 'Target legacy account not found.');
+        }
+        if (legacyUser.firebaseUid && legacyUser.firebaseUid !== firebaseUid) {
+            throw new ConflictError('LEGACY_ACCOUNT_ALREADY_LINKED', 'This legacy account is already linked to another login.');
+        }
+        const legacyBalance = (await this.getBalance(legacyUserId)).milevBalance;
+        if (currentUserId === legacyUserId) {
+            if (usedHash) {
+                const rec = this.legacyRecoveryCodes.get(usedHash);
+                rec.usedAt = now;
+                rec.usedByFirebaseUid = firebaseUid;
+            }
+            return {
+                linked: true,
+                alreadyLinked: true,
+                user: legacyUser,
+                preferences: await this.getPreferences(legacyUserId),
+                milevBalance: legacyBalance,
+            };
+        }
+        const currentUser = this.usersById.get(currentUserId);
+        const currentBalance = (await this.getBalance(currentUserId)).milevBalance;
+        const currentReward = await this.getRewardProgress(currentUserId);
+        if (currentUser?.telegramUserId ||
+            currentBalance !== 150 ||
+            this.referralByUserId.has(currentUserId) ||
+            Boolean(currentReward.lastDailyClaimAt) ||
+            currentReward.completedTaskIds.length > 0) {
+            throw new ConflictError('ACCOUNT_HAS_EXISTING_ACTIVITY', 'Cannot overwrite an account with existing rewards, referrals, or transfers.');
+        }
+        const updatedLegacy = {
+            ...legacyUser,
+            firebaseUid,
+            email: currentUser?.email ?? legacyUser.email ?? null,
+            emailVerified: currentUser?.emailVerified ?? true,
+            authProvider: currentUser?.authProvider ?? legacyUser.authProvider ?? 'firebase',
+            photoUrl: currentUser?.photoUrl ?? legacyUser.photoUrl ?? null,
+            legacyLinkedAt: now,
+            updatedAt: now,
+            lastLoginAt: now,
+        };
+        this.usersById.set(legacyUserId, updatedLegacy);
+        this.userIdByFirebaseUid.set(firebaseUid, legacyUserId);
+        if (usedHash) {
+            const rec = this.legacyRecoveryCodes.get(usedHash);
+            rec.usedAt = now;
+            rec.usedByFirebaseUid = firebaseUid;
+        }
+        const oldCode = this.referralCodeByUserId.get(currentUserId);
+        if (oldCode) {
+            this.userIdByReferralCode.delete(oldCode);
+            this.referralCodeByUserId.delete(currentUserId);
+        }
+        this.usersById.delete(currentUserId);
+        this.preferencesByUserId.delete(currentUserId);
+        this.rewardsByUserId.delete(currentUserId);
+        this.balancesByUserId.delete(currentUserId);
+        this.activitiesByUserId.delete(currentUserId);
+        this.auditLogs.unshift({
+            id: crypto.randomUUID(),
+            actorUserId: legacyUserId,
+            action: 'LINK_LEGACY_TELEGRAM_ACCOUNT',
+            targetType: 'user',
+            targetId: legacyUserId,
+            metadata: { firebaseUid, previousShellUserId: currentUserId, preservedBalance: legacyBalance },
+            createdAt: now,
+        });
+        return {
+            linked: true,
+            alreadyLinked: false,
+            user: updatedLegacy,
+            preferences: await this.getPreferences(legacyUserId),
+            milevBalance: legacyBalance,
+        };
+    }
     async getUserById(userId) {
         return this.usersById.get(userId) ?? null;
     }
@@ -387,7 +671,7 @@ export class DevMemoryRepository {
             throw new NotFoundError('USER_NOT_FOUND', 'User not found.');
         }
         const authorName = [user.firstName, user.lastName].filter(Boolean).join(' ');
-        const authorHandle = user.username ? `@${user.username}` : `tg_${user.telegramUserId}`;
+        const authorHandle = formatDevHandle(user);
         const post = {
             id: crypto.randomUUID(),
             authorUserId: user.id,
@@ -439,7 +723,7 @@ export class DevMemoryRepository {
             throw new NotFoundError('POST_NOT_FOUND', 'Community post not found.');
         }
         const authorName = [user.firstName, user.lastName].filter(Boolean).join(' ');
-        const authorHandle = user.username ? `@${user.username}` : `tg_${user.telegramUserId}`;
+        const authorHandle = formatDevHandle(user);
         const comment = {
             id: crypto.randomUUID(),
             postId,
@@ -520,7 +804,7 @@ export class DevMemoryRepository {
             userId: fromUserId,
             eventType: 'send',
             titleKey: 'send',
-            counterparty: recipient.username ? `@${recipient.username}` : `tg_${recipient.telegramUserId}`,
+            counterparty: formatDevHandle(recipient),
             counterpartyKey: null,
             taskPlatform: null,
             amount,
@@ -533,7 +817,7 @@ export class DevMemoryRepository {
             userId: recipient.id,
             eventType: 'receive',
             titleKey: 'receive',
-            counterparty: sender.username ? `@${sender.username}` : `tg_${sender.telegramUserId}`,
+            counterparty: formatDevHandle(sender),
             counterpartyKey: null,
             taskPlatform: null,
             amount,

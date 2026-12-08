@@ -9,6 +9,7 @@ import type {
 } from 'firebase-admin/firestore';
 import {
   BadRequestError,
+  ConflictError,
   NotFoundError,
 } from '../utils/errors.js';
 import {
@@ -23,6 +24,8 @@ import {
   type CommunityPostRecord,
   type CreateSessionInput,
   type LanguagePreference,
+  type LegacyRecoveryCodeIssueResult,
+  type LinkLegacyAccountResult,
   type MilevRepository,
   type NotificationRecord,
   type ReferralRecord,
@@ -32,6 +35,8 @@ import {
   type SystemConfigRecord,
   type ThemePreference,
   type UpdatePreferencesInput,
+  type UpsertFirebaseUserInput,
+  type UpsertFirebaseUserResult,
   type UpsertTelegramUserInput,
   type UpsertTelegramUserResult,
   type UserBalanceRecord,
@@ -231,17 +236,72 @@ function deriveReferralCode(userId: string): string {
   return `MILEV-${digest}`;
 }
 
+function formatPublicHandle(user: {
+  id: string;
+  username?: string | null;
+  telegramUserId?: number | null;
+  email?: string | null;
+}): string {
+  if (user.username && user.username.trim().length > 0) {
+    return `@${user.username.trim()}`;
+  }
+  if (typeof user.telegramUserId === 'number' && Number.isFinite(user.telegramUserId)) {
+    return `tg_${user.telegramUserId}`;
+  }
+  if (user.email && user.email.includes('@')) {
+    const local = user.email.split('@')[0].replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 18);
+    if (local.length >= 2) {
+      return `@${local}`;
+    }
+  }
+  return `@pioneer_${user.id.slice(0, 6)}`;
+}
+
+function splitDisplayName(displayName: string | null, email: string | null): {
+  firstName: string;
+  lastName: string | null;
+} {
+  const clean = (displayName || '').trim();
+  if (clean.length > 0) {
+    const parts = clean.split(/\s+/);
+    return {
+      firstName: parts[0].slice(0, 128),
+      lastName: parts.length > 1 ? parts.slice(1).join(' ').slice(0, 128) : null,
+    };
+  }
+  if (email && email.includes('@')) {
+    return {
+      firstName: email.split('@')[0].slice(0, 64) || 'Pioneer',
+      lastName: null,
+    };
+  }
+  return { firstName: 'MILEV Pioneer', lastName: null };
+}
+
 function mapUserDoc(id: string, data: Record<string, unknown>): UserRecord {
   const now = new Date().toISOString();
+  const rawTgId = data.telegramUserId;
+  const telegramUserId =
+    typeof rawTgId === 'number' && Number.isFinite(rawTgId)
+      ? rawTgId
+      : typeof rawTgId === 'string' && /^\d+$/.test(rawTgId)
+        ? Number(rawTgId)
+        : null;
   return {
     id,
-    telegramUserId: Number(data.telegramUserId),
+    firebaseUid: typeof data.firebaseUid === 'string' ? data.firebaseUid : null,
+    telegramUserId,
     username: typeof data.username === 'string' ? data.username : null,
+    email: typeof data.email === 'string' ? data.email : null,
+    emailVerified: typeof data.emailVerified === 'boolean' ? data.emailVerified : undefined,
+    authProvider: typeof data.authProvider === 'string' ? data.authProvider : null,
+    photoUrl: typeof data.photoUrl === 'string' ? data.photoUrl : null,
     firstName: String(data.firstName ?? 'Pioneer'),
     lastName: typeof data.lastName === 'string' ? data.lastName : null,
     languageCode: typeof data.languageCode === 'string' ? data.languageCode : null,
     isPremium: Boolean(data.isPremium),
     role: typeof data.role === 'string' ? data.role : 'pioneer',
+    legacyLinkedAt: typeof data.legacyLinkedAt === 'string' ? data.legacyLinkedAt : null,
     createdAt: toIsoString(data.createdAt, now),
     updatedAt: toIsoString(data.updatedAt, now),
     lastLoginAt: toIsoString(data.lastLoginAt, now),
@@ -690,6 +750,513 @@ export class FirestoreRepository implements MilevRepository {
     });
   }
 
+  public async upsertFirebaseUser(
+    input: UpsertFirebaseUserInput
+  ): Promise<UpsertFirebaseUserResult> {
+    const firebaseUsersCol = this.db.collection('firebase_users');
+    const usersCol = this.db.collection('users');
+    const prefsCol = this.db.collection('user_preferences');
+    const rewardsCol = this.db.collection('reward_progress');
+    const referralCodesCol = this.db.collection('referral_codes');
+
+    const firebaseDocRef = firebaseUsersCol.doc(input.firebaseUid);
+    const nameParts = splitDisplayName(input.displayName, input.email);
+
+    return this.db.runTransaction(async (tx) => {
+      const now = new Date().toISOString();
+      const mapSnap = await tx.get(firebaseDocRef);
+
+      if (mapSnap.exists && typeof mapSnap.data()?.userId === 'string') {
+        const userId = String(mapSnap.data()!.userId);
+        const userRef = usersCol.doc(userId);
+        const prefRef = prefsCol.doc(userId);
+        const rewardRef = rewardsCol.doc(userId);
+
+        const [userSnap, prefSnap, rewardSnap] = await Promise.all([
+          tx.get(userRef),
+          tx.get(prefRef),
+          tx.get(rewardRef),
+        ]);
+
+        const existingData = userSnap.data();
+        if (userSnap.exists && existingData) {
+          const referralCode =
+            typeof existingData.referralCode === 'string' && existingData.referralCode.length > 0
+              ? existingData.referralCode
+              : deriveReferralCode(userId);
+          const referralCodeSnap = await tx.get(referralCodesCol.doc(referralCode));
+
+          const updatedDoc: Record<string, unknown> = {
+            ...existingData,
+            id: userId,
+            firebaseUid: input.firebaseUid,
+            email: input.email ?? existingData.email ?? null,
+            emailVerified: input.emailVerified,
+            authProvider: input.signInProvider ?? existingData.authProvider ?? 'firebase',
+            photoUrl: input.photoUrl ?? existingData.photoUrl ?? null,
+            firstName:
+              existingData.firstName && String(existingData.firstName) !== 'Pioneer'
+                ? existingData.firstName
+                : nameParts.firstName,
+            lastName: existingData.lastName ?? nameParts.lastName,
+            referralCode,
+            milevBalance:
+              typeof existingData.milevBalance === 'number'
+                ? existingData.milevBalance
+                : INITIAL_STARTER_BALANCE,
+            updatedAt: now,
+            lastLoginAt: now,
+          };
+
+          tx.set(userRef, updatedDoc);
+
+          if (!referralCodeSnap.exists) {
+            tx.set(referralCodesCol.doc(referralCode), {
+              userId,
+              code: referralCode,
+              createdAt: now,
+            });
+          }
+
+          let preferences: UserPreferencesRecord;
+          if (prefSnap.exists && prefSnap.data()) {
+            preferences = mapPreferencesDoc(userId, prefSnap.data()!);
+          } else {
+            const initialLang: LanguagePreference =
+              input.languageCode === 'ar' || input.languageCode === 'fr'
+                ? input.languageCode
+                : 'en';
+            preferences = {
+              userId,
+              theme: 'dark',
+              language: initialLang,
+              notificationsEnabled: true,
+              soundEnabled: false,
+              batterySaver: false,
+              hideBalances: false,
+              updatedAt: now,
+            };
+            tx.set(prefRef, { ...preferences });
+          }
+
+          if (!rewardSnap.exists) {
+            tx.set(rewardRef, {
+              userId,
+              xp: 320,
+              streakDays: 5,
+              lastDailyClaimAt: null,
+              completedTaskIds: [],
+              achievements: DEFAULT_ACHIEVEMENTS.map((a) => ({ ...a })),
+              updatedAt: now,
+            });
+          }
+
+          return {
+            user: mapUserDoc(userId, updatedDoc),
+            preferences,
+            isNewUser: false,
+          };
+        }
+      }
+
+      // Brand-new web user — NEVER auto-links to legacy Telegram accounts by email or username
+      const userId = input.firebaseUid;
+      const referralCode = deriveReferralCode(userId);
+      const userRef = usersCol.doc(userId);
+      const prefRef = prefsCol.doc(userId);
+      const rewardRef = rewardsCol.doc(userId);
+
+      const userData: Record<string, unknown> = {
+        id: userId,
+        firebaseUid: input.firebaseUid,
+        telegramUserId: null,
+        username: null,
+        email: input.email,
+        emailVerified: input.emailVerified,
+        authProvider: input.signInProvider ?? 'password',
+        photoUrl: input.photoUrl,
+        firstName: nameParts.firstName,
+        lastName: nameParts.lastName,
+        languageCode: input.languageCode ?? null,
+        isPremium: false,
+        role: 'pioneer',
+        referralCode,
+        referredByUserId: null,
+        referralCount: 0,
+        referralEarnedMilev: 0,
+        milevBalance: INITIAL_STARTER_BALANCE,
+        createdAt: now,
+        updatedAt: now,
+        lastLoginAt: now,
+      };
+
+      const initialLang: LanguagePreference =
+        input.languageCode === 'ar' || input.languageCode === 'fr' ? input.languageCode : 'en';
+      const preferences: UserPreferencesRecord = {
+        userId,
+        theme: 'dark',
+        language: initialLang,
+        notificationsEnabled: true,
+        soundEnabled: false,
+        batterySaver: false,
+        hideBalances: false,
+        updatedAt: now,
+      };
+
+      tx.set(firebaseDocRef, {
+        userId,
+        firebaseUid: input.firebaseUid,
+        createdAt: now,
+        updatedAt: now,
+      });
+      tx.set(userRef, userData);
+      tx.set(referralCodesCol.doc(referralCode), {
+        userId,
+        code: referralCode,
+        createdAt: now,
+      });
+      tx.set(prefRef, { ...preferences });
+      tx.set(rewardRef, {
+        userId,
+        xp: 320,
+        streakDays: 5,
+        lastDailyClaimAt: null,
+        completedTaskIds: [],
+        achievements: DEFAULT_ACHIEVEMENTS.map((a) => ({ ...a })),
+        updatedAt: now,
+      });
+
+      const evt1Id = crypto.randomUUID();
+      const evt2Id = crypto.randomUUID();
+      tx.set(userRef.collection('activity_events').doc(evt1Id), {
+        id: evt1Id,
+        userId,
+        eventType: 'receive',
+        titleKey: 'receive',
+        counterparty: '@user_123',
+        counterpartyKey: null,
+        taskPlatform: null,
+        amount: 50,
+        symbol: 'MILEV',
+        status: 'demo_completed',
+        createdAt: now,
+      });
+      tx.set(userRef.collection('activity_events').doc(evt2Id), {
+        id: evt2Id,
+        userId,
+        eventType: 'reward',
+        titleKey: 'reward',
+        counterparty: '',
+        counterpartyKey: 'rewardsCenter',
+        taskPlatform: null,
+        amount: 100,
+        symbol: 'MILEV',
+        status: 'demo_completed',
+        createdAt: new Date(Date.now() + 1).toISOString(),
+      });
+
+      const welcomeNotifId = crypto.randomUUID();
+      tx.set(userRef.collection('notifications').doc(welcomeNotifId), {
+        id: welcomeNotifId,
+        userId,
+        titleKey: 'welcome',
+        bodyKey: 'welcomeBody',
+        category: 'system',
+        read: false,
+        createdAt: now,
+      });
+
+      return {
+        user: mapUserDoc(userId, userData),
+        preferences,
+        isNewUser: true,
+      };
+    });
+  }
+
+  public async issueLegacyRecoveryCode(
+    actorUserId: string,
+    targetUserIdOrTelegramId: string | number,
+    ttlMinutes = 30
+  ): Promise<LegacyRecoveryCodeIssueResult> {
+    let targetUserId: string | null = null;
+    if (typeof targetUserIdOrTelegramId === 'number' || /^\d+$/.test(String(targetUserIdOrTelegramId))) {
+      const tgSnap = await this.db
+        .collection('telegram_users')
+        .doc(String(targetUserIdOrTelegramId))
+        .get();
+      if (tgSnap.exists && typeof tgSnap.data()?.userId === 'string') {
+        targetUserId = String(tgSnap.data()!.userId);
+      }
+    } else {
+      targetUserId = String(targetUserIdOrTelegramId).trim();
+    }
+
+    if (!targetUserId) {
+      throw new NotFoundError('LEGACY_USER_NOT_FOUND', 'Target legacy account was not found.');
+    }
+
+    const userSnap = await this.db.collection('users').doc(targetUserId).get();
+    if (!userSnap.exists || !userSnap.data()) {
+      throw new NotFoundError('LEGACY_USER_NOT_FOUND', 'Target legacy account was not found.');
+    }
+    const tgId = userSnap.data()!.telegramUserId;
+    if (typeof tgId !== 'number' || !Number.isFinite(tgId)) {
+      throw new BadRequestError(
+        'NOT_A_LEGACY_ACCOUNT',
+        'Target account does not have a legacy Telegram ID.'
+      );
+    }
+
+    const rawBytes = crypto.randomBytes(6).toString('hex').toUpperCase();
+    const code = `MLV-${rawBytes.slice(0, 4)}-${rawBytes.slice(4, 8)}-${rawBytes.slice(8, 12)}`;
+    const codeHash = crypto.createHash('sha256').update(code).digest('hex');
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + Math.max(5, ttlMinutes) * 60_000).toISOString();
+
+    await this.db.runTransaction(async (tx) => {
+      tx.set(this.db.collection('legacy_recovery_codes').doc(codeHash), {
+        codeHash,
+        targetUserId: targetUserId!,
+        telegramUserId: tgId,
+        createdByUserId: actorUserId,
+        createdAt: now.toISOString(),
+        expiresAt,
+        usedAt: null,
+        usedByFirebaseUid: null,
+      });
+
+      const logId = crypto.randomUUID();
+      tx.set(this.db.collection('admin_audit_logs').doc(logId), {
+        id: logId,
+        actorUserId,
+        action: 'ISSUE_LEGACY_RECOVERY_CODE',
+        targetType: 'user',
+        targetId: targetUserId!,
+        metadata: { telegramUserId: tgId, expiresAt },
+        createdAt: now.toISOString(),
+      });
+    });
+
+    return {
+      code,
+      codeHash,
+      targetUserId,
+      telegramUserId: tgId,
+      expiresAt,
+    };
+  }
+
+  public async linkLegacyTelegramAccount(
+    firebaseUid: string,
+    proof: { recoveryCode?: string; verifiedTelegramUserId?: number }
+  ): Promise<LinkLegacyAccountResult> {
+    const cleanCode = proof.recoveryCode?.trim().toUpperCase();
+    const codeHash = cleanCode
+      ? crypto.createHash('sha256').update(cleanCode).digest('hex')
+      : null;
+
+    if (!codeHash && (typeof proof.verifiedTelegramUserId !== 'number' || !Number.isFinite(proof.verifiedTelegramUserId))) {
+      throw new BadRequestError(
+        'LEGACY_PROOF_REQUIRED',
+        'A valid recovery code or verified Telegram proof is required to link a legacy account.'
+      );
+    }
+
+    const firebaseMapRef = this.db.collection('firebase_users').doc(firebaseUid);
+
+    return this.db.runTransaction(async (tx) => {
+      const now = new Date().toISOString();
+      const mapSnap = await tx.get(firebaseMapRef);
+      if (!mapSnap.exists || typeof mapSnap.data()?.userId !== 'string') {
+        throw new NotFoundError('USER_NOT_FOUND', 'Active Firebase account profile not found.');
+      }
+      const currentUserId = String(mapSnap.data()!.userId);
+      const currentUserRef = this.db.collection('users').doc(currentUserId);
+      const currentRewardRef = this.db.collection('reward_progress').doc(currentUserId);
+      const currentPrefRef = this.db.collection('user_preferences').doc(currentUserId);
+
+      const codeRef = codeHash ? this.db.collection('legacy_recovery_codes').doc(codeHash) : null;
+      const tgRef =
+        typeof proof.verifiedTelegramUserId === 'number'
+          ? this.db.collection('telegram_users').doc(String(proof.verifiedTelegramUserId))
+          : null;
+
+      const [currentUserSnap, currentRewardSnap, codeSnap, tgSnap] = await Promise.all([
+        tx.get(currentUserRef),
+        tx.get(currentRewardRef),
+        codeRef ? tx.get(codeRef) : Promise.resolve(null),
+        tgRef ? tx.get(tgRef) : Promise.resolve(null),
+      ]);
+
+      let legacyUserId: string | null = null;
+      if (codeSnap) {
+        if (!codeSnap.exists || !codeSnap.data()) {
+          throw new NotFoundError('INVALID_RECOVERY_CODE', 'Recovery code is invalid or expired.');
+        }
+        const cData = codeSnap.data()!;
+        if (cData.usedAt) {
+          throw new ConflictError('RECOVERY_CODE_USED', 'This recovery code has already been used.');
+        }
+        if (typeof cData.expiresAt === 'string' && new Date(cData.expiresAt).getTime() <= Date.now()) {
+          throw new BadRequestError('RECOVERY_CODE_EXPIRED', 'This recovery code has expired.');
+        }
+        legacyUserId = String(cData.targetUserId);
+      } else if (tgSnap) {
+        if (!tgSnap.exists || typeof tgSnap.data()?.userId !== 'string') {
+          throw new NotFoundError('LEGACY_USER_NOT_FOUND', 'No legacy Telegram account matches that verification.');
+        }
+        legacyUserId = String(tgSnap.data()!.userId);
+      }
+
+      if (!legacyUserId) {
+        throw new NotFoundError('LEGACY_USER_NOT_FOUND', 'Target legacy account not found.');
+      }
+
+      const legacyUserRef = this.db.collection('users').doc(legacyUserId);
+      const legacyPrefRef = this.db.collection('user_preferences').doc(legacyUserId);
+      const legacyUserSnap = await tx.get(legacyUserRef);
+      const legacyPrefSnap = await tx.get(legacyPrefRef);
+
+      if (!legacyUserSnap.exists || !legacyUserSnap.data()) {
+        throw new NotFoundError('LEGACY_USER_NOT_FOUND', 'Target legacy account no longer exists.');
+      }
+
+      const legacyData = legacyUserSnap.data()!;
+      const existingClaimant =
+        typeof legacyData.firebaseUid === 'string' ? legacyData.firebaseUid : null;
+      if (existingClaimant && existingClaimant !== firebaseUid) {
+        throw new ConflictError(
+          'LEGACY_ACCOUNT_ALREADY_LINKED',
+          'This legacy account is already linked to another login.'
+        );
+      }
+
+      const legacyBalance =
+        typeof legacyData.milevBalance === 'number'
+          ? legacyData.milevBalance
+          : INITIAL_STARTER_BALANCE;
+
+      if (currentUserId === legacyUserId) {
+        if (codeRef) {
+          tx.update(codeRef, { usedAt: now, usedByFirebaseUid: firebaseUid });
+        }
+        const prefs =
+          legacyPrefSnap.exists && legacyPrefSnap.data()
+            ? mapPreferencesDoc(legacyUserId, legacyPrefSnap.data()!)
+            : await this.getPreferences(legacyUserId);
+        return {
+          linked: true,
+          alreadyLinked: true,
+          user: mapUserDoc(legacyUserId, legacyData),
+          preferences: prefs,
+          milevBalance: legacyBalance,
+        };
+      }
+
+      const currentData = currentUserSnap.data();
+      if (currentData) {
+        if (typeof currentData.telegramUserId === 'number' && Number.isFinite(currentData.telegramUserId)) {
+          throw new ConflictError(
+            'ACCOUNT_ALREADY_LINKED',
+            'Your current account is already linked to a legacy Telegram profile.'
+          );
+        }
+        const currentBalance =
+          typeof currentData.milevBalance === 'number'
+            ? currentData.milevBalance
+            : INITIAL_STARTER_BALANCE;
+        const rewardData = currentRewardSnap.exists ? currentRewardSnap.data() : null;
+        const hasTasksOrClaim =
+          Boolean(rewardData?.lastDailyClaimAt) ||
+          (Array.isArray(rewardData?.completedTaskIds) && rewardData!.completedTaskIds.length > 0);
+        if (currentBalance !== INITIAL_STARTER_BALANCE || currentData.referredByUserId || hasTasksOrClaim) {
+          throw new ConflictError(
+            'ACCOUNT_HAS_EXISTING_ACTIVITY',
+            'Cannot overwrite an account with existing rewards, referrals, or transfers. Sign in with a fresh account to recover your legacy balance.'
+          );
+        }
+      }
+
+      const updatedLegacyDoc: Record<string, unknown> = {
+        ...legacyData,
+        firebaseUid,
+        email: currentData?.email ?? legacyData.email ?? null,
+        emailVerified: Boolean(currentData?.emailVerified ?? true),
+        authProvider: currentData?.authProvider ?? legacyData.authProvider ?? 'firebase',
+        photoUrl: currentData?.photoUrl ?? legacyData.photoUrl ?? null,
+        legacyLinkedAt: now,
+        updatedAt: now,
+        lastLoginAt: now,
+      };
+
+      // Atomically re-point firebaseUid -> legacyUserId, preserving 100% of legacy subcollections & balance
+      tx.set(firebaseMapRef, {
+        userId: legacyUserId,
+        firebaseUid,
+        linkedLegacyUserId: legacyUserId,
+        updatedAt: now,
+      });
+      tx.set(legacyUserRef, updatedLegacyDoc);
+
+      if (codeRef) {
+        tx.update(codeRef, {
+          usedAt: now,
+          usedByFirebaseUid: firebaseUid,
+        });
+      }
+
+      // Clean up unused temporary empty starter shell for new Firebase signup
+      if (currentData && typeof currentData.referralCode === 'string') {
+        tx.delete(this.db.collection('referral_codes').doc(currentData.referralCode));
+      }
+      if (currentUserSnap.exists) tx.delete(currentUserRef);
+      if (currentRewardSnap.exists) tx.delete(currentRewardRef);
+      tx.delete(currentPrefRef);
+
+      const logId = crypto.randomUUID();
+      tx.set(this.db.collection('admin_audit_logs').doc(logId), {
+        id: logId,
+        actorUserId: legacyUserId,
+        action: 'LINK_LEGACY_TELEGRAM_ACCOUNT',
+        targetType: 'user',
+        targetId: legacyUserId,
+        metadata: {
+          firebaseUid,
+          previousShellUserId: currentUserId,
+          method: codeRef ? 'recovery_code' : 'telegram_init_data',
+          preservedBalance: legacyBalance,
+        },
+        createdAt: now,
+      });
+
+      const prefs: UserPreferencesRecord =
+        legacyPrefSnap.exists && legacyPrefSnap.data()
+          ? mapPreferencesDoc(legacyUserId, legacyPrefSnap.data()!)
+          : {
+              userId: legacyUserId,
+              theme: 'dark',
+              language: 'en',
+              notificationsEnabled: true,
+              soundEnabled: false,
+              batterySaver: false,
+              hideBalances: false,
+              updatedAt: now,
+            };
+      if (!legacyPrefSnap.exists) {
+        tx.set(legacyPrefRef, { ...prefs });
+      }
+
+      return {
+        linked: true,
+        alreadyLinked: false,
+        user: mapUserDoc(legacyUserId, updatedLegacyDoc),
+        preferences: prefs,
+        milevBalance: legacyBalance,
+      };
+    });
+  }
+
   public async getUserById(userId: string): Promise<UserRecord | null> {
     const snap = await this.db.collection('users').doc(userId).get();
     if (!snap.exists || !snap.data()) {
@@ -1133,7 +1700,7 @@ export class FirestoreRepository implements MilevRepository {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     const authorName = [user.firstName, user.lastName].filter(Boolean).join(' ');
-    const authorHandle = user.username ? `@${user.username}` : `tg_${user.telegramUserId}`;
+    const authorHandle = formatPublicHandle(user);
 
     const docData = {
       id,
@@ -1209,7 +1776,7 @@ export class FirestoreRepository implements MilevRepository {
     const commentId = crypto.randomUUID();
     const now = new Date().toISOString();
     const authorName = [user.firstName, user.lastName].filter(Boolean).join(' ');
-    const authorHandle = user.username ? `@${user.username}` : `tg_${user.telegramUserId}`;
+    const authorHandle = formatPublicHandle(user);
 
     const comment: CommunityCommentRecord = {
       id: commentId,
@@ -1353,12 +1920,20 @@ export class FirestoreRepository implements MilevRepository {
       const nextSenderBalance = roundAmount(senderBalance - cleanAmount);
       const nextRecipientBalance = roundAmount(recipientBalance + cleanAmount);
 
-      const senderLabel = senderData.username
-        ? `@${String(senderData.username)}`
-        : `tg_${String(senderData.telegramUserId)}`;
-      const recipientLabel = recipientData.username
-        ? `@${String(recipientData.username)}`
-        : `tg_${String(recipientData.telegramUserId)}`;
+      const senderLabel = formatPublicHandle({
+        id: fromUserId,
+        username: typeof senderData.username === 'string' ? senderData.username : null,
+        telegramUserId:
+          typeof senderData.telegramUserId === 'number' ? senderData.telegramUserId : null,
+        email: typeof senderData.email === 'string' ? senderData.email : null,
+      });
+      const recipientLabel = formatPublicHandle({
+        id: resolvedRecipientUserId,
+        username: typeof recipientData.username === 'string' ? recipientData.username : null,
+        telegramUserId:
+          typeof recipientData.telegramUserId === 'number' ? recipientData.telegramUserId : null,
+        email: typeof recipientData.email === 'string' ? recipientData.email : null,
+      });
 
       const senderEventId = crypto.randomUUID();
       const recipientEventId = crypto.randomUUID();
