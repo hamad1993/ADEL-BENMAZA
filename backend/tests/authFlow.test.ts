@@ -16,6 +16,12 @@ import {
   resolveInitialSessionRestore,
   resolveTelegramSignIn,
 } from '../../src/services/authState.js';
+import {
+  firebaseApp,
+  firebaseConfig,
+  initFirebaseAnalytics,
+  logMilevAnalyticsEvent,
+} from '../../src/services/firebase.js';
 import type { TelegramAuthState } from '../../src/types/index.js';
 
 const BOT_TOKEN = '1122334455:TEST_BOT_TOKEN_AUTH_FLOW';
@@ -185,7 +191,14 @@ test('End-to-end session restoration handles first-time user creation, returning
     nodeEnv: 'test',
     port: 0,
     appOrigins: ['http://localhost:3000'],
+    dbProvider: 'auto',
     databaseUrl: null,
+    firebaseProjectId: 'milev-6d087',
+    firebaseDatabaseId: null,
+    firebaseServiceAccountJson: null,
+    firebaseClientEmail: null,
+    firebasePrivateKey: null,
+    firebaseUseAdc: false,
     telegramBotToken: BOT_TOKEN,
     sessionSecret: crypto.randomBytes(32).toString('hex'),
     initDataMaxAgeSeconds: 300,
@@ -419,4 +432,14 @@ test('Cross-origin Vercel frontend -> Render backend preserves CORS, Secure Same
       server.close((err) => (err ? reject(err) : resolve()));
     });
   }
+});
+
+test('Firebase SDK initializes milev-6d087 cleanly and guards analytics outside browser DOM', async () => {
+  assert.equal(firebaseConfig.projectId, 'milev-6d087');
+  assert.equal(firebaseConfig.measurementId, 'G-90DYQ9T08D');
+  assert.equal(firebaseApp.options.projectId, 'milev-6d087');
+
+  const analytics = await initFirebaseAnalytics();
+  assert.equal(analytics, null);
+  await logMilevAnalyticsEvent('milev_test_event', { env: 'node' });
 });

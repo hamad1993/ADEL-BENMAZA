@@ -103,6 +103,72 @@ export interface CommunityPostRecord {
   comments: CommunityCommentRecord[];
 }
 
+export interface UserBalanceRecord {
+  userId: string;
+  milevBalance: number;
+  updatedAt: string;
+}
+
+export interface BalanceTransferResult {
+  alreadyProcessed: boolean;
+  balance: UserBalanceRecord;
+  senderEvent: ActivityEventRecord;
+  recipientEvent?: ActivityEventRecord;
+}
+
+export interface ReferralRecord {
+  referredUserId: string;
+  referrerUserId: string;
+  referralCode: string;
+  rewardMilev: number;
+  rewardXp: number;
+  createdAt: string;
+}
+
+export interface ReferralSummaryRecord {
+  referralCode: string;
+  referredByUserId: string | null;
+  totalReferrals: number;
+  totalEarnedMilev: number;
+}
+
+export interface ApplyReferralResult {
+  alreadyApplied: boolean;
+  referral: ReferralRecord;
+  balance: UserBalanceRecord;
+  progress: RewardProgressRecord;
+}
+
+export interface NotificationRecord {
+  id: string;
+  userId: string;
+  titleKey: string;
+  bodyKey: string;
+  category: 'reward' | 'security' | 'referral' | 'system';
+  read: boolean;
+  createdAt: string;
+}
+
+export interface SystemConfigRecord {
+  key: string;
+  maintenanceMode: boolean;
+  dailyBonusMilev: number;
+  dailyBonusXp: number;
+  referralRewardMilev: number;
+  updatedByUserId: string | null;
+  updatedAt: string;
+}
+
+export interface AdminAuditLogRecord {
+  id: string;
+  actorUserId: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
 export interface UpsertTelegramUserInput {
   telegramUserId: number;
   username: string | null;
@@ -137,7 +203,7 @@ export interface UpdatePreferencesInput {
 }
 
 export interface MilevRepository {
-  readonly kind: 'postgres' | 'memory';
+  readonly kind: 'firestore' | 'postgres' | 'memory';
   healthCheck(): Promise<boolean>;
   upsertTelegramUser(input: UpsertTelegramUserInput): Promise<UpsertTelegramUserResult>;
   getUserById(userId: string): Promise<UserRecord | null>;
@@ -178,6 +244,28 @@ export interface MilevRepository {
     postId: string,
     text: string
   ): Promise<CommunityCommentRecord>;
+  getBalance?(userId: string): Promise<UserBalanceRecord>;
+  transferMilev?(
+    fromUserId: string,
+    recipientIdentifier: string,
+    amount: number,
+    idempotencyKey: string
+  ): Promise<BalanceTransferResult>;
+  getReferralSummary?(userId: string): Promise<ReferralSummaryRecord>;
+  applyReferralCode?(userId: string, referralCode: string): Promise<ApplyReferralResult>;
+  listNotifications?(userId: string, limit?: number): Promise<NotificationRecord[]>;
+  markAllNotificationsRead?(userId: string): Promise<number>;
+  getSystemConfig?(): Promise<SystemConfigRecord>;
+  updateSystemConfig?(
+    actorUserId: string,
+    patch: Partial<Pick<SystemConfigRecord, 'maintenanceMode' | 'dailyBonusMilev' | 'dailyBonusXp' | 'referralRewardMilev'>>
+  ): Promise<SystemConfigRecord>;
+  updateUserRole?(
+    actorUserId: string,
+    targetUserId: string,
+    role: 'pioneer' | 'admin'
+  ): Promise<UserRecord>;
+  listAuditLogs?(limit?: number): Promise<AdminAuditLogRecord[]>;
   close?(): Promise<void>;
 }
 

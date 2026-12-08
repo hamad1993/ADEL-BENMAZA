@@ -1,0 +1,331 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Verified Telegram pioneer profile, server-controlled RBAC role, referral code, and authoritative MILEV balance.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "telegramUserId": { "type": "number" },
+        "username": { "type": "string", "maxLength": 64 },
+        "firstName": { "type": "string", "maxLength": 128 },
+        "lastName": { "type": "string", "maxLength": 128 },
+        "languageCode": { "type": "string", "maxLength": 16 },
+        "isPremium": { "type": "boolean" },
+        "role": { "type": "string", "enum": ["pioneer", "admin"] },
+        "referralCode": { "type": "string", "maxLength": 32 },
+        "referredByUserId": { "type": "string", "maxLength": 64 },
+        "referralCount": { "type": "number" },
+        "referralEarnedMilev": { "type": "number" },
+        "milevBalance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "telegramUserId", "firstName", "isPremium", "role", "milevBalance", "createdAt", "updatedAt", "lastLoginAt"]
+    },
+    "TelegramUserIndex": {
+      "title": "TelegramUserIndex",
+      "description": "O(1) lookup mapping Telegram numeric user ID to internal MILEV user UUID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "telegramUserId": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "telegramUserId", "updatedAt"]
+    },
+    "UsernameIndex": {
+      "title": "UsernameIndex",
+      "description": "O(1) lookup mapping normalized lowercase Telegram handle to internal MILEV user UUID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "username": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Persisted user interface theme, language, notification, and privacy preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "theme": { "type": "string", "enum": ["auto", "dark", "light"] },
+        "language": { "type": "string", "enum": ["en", "fr", "ar"] },
+        "notificationsEnabled": { "type": "boolean" },
+        "soundEnabled": { "type": "boolean" },
+        "batterySaver": { "type": "boolean" },
+        "hideBalances": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "theme", "language", "notificationsEnabled", "soundEnabled", "batterySaver", "hideBalances", "updatedAt"]
+    },
+    "UserSession": {
+      "title": "UserSession",
+      "description": "Hashed server-managed HTTP-only session and CSRF state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "tokenHash": { "type": "string", "maxLength": 128 },
+        "csrfTokenHash": { "type": "string", "maxLength": 128 },
+        "userAgent": { "type": "string", "maxLength": 256 },
+        "ipHash": { "type": "string", "maxLength": 128 },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "revokedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastSeenAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "tokenHash", "csrfTokenHash", "expiresAt", "createdAt", "lastSeenAt"]
+    },
+    "SessionIdIndex": {
+      "title": "SessionIdIndex",
+      "description": "O(1) mapping from session UUID to hashed token document ID for touch/revocation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "tokenHash": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tokenHash", "userId", "createdAt"]
+    },
+    "RewardProgress": {
+      "title": "RewardProgress",
+      "description": "User XP, streak counter, last daily claim timestamp, completed tasks, and achievements.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "xp": { "type": "number" },
+        "streakDays": { "type": "number" },
+        "lastDailyClaimAt": { "type": "string", "format": "date-time" },
+        "completedTaskIds": { "type": "array" },
+        "achievements": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "xp", "streakDays", "completedTaskIds", "achievements", "updatedAt"]
+    },
+    "ActivityEvent": {
+      "title": "ActivityEvent",
+      "description": "Per-user ledger and reward activity event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "eventType": { "type": "string", "enum": ["receive", "send", "reward", "swap", "marketplace"] },
+        "titleKey": { "type": "string", "maxLength": 64 },
+        "counterparty": { "type": "string", "maxLength": 128 },
+        "counterpartyKey": { "type": "string", "maxLength": 64 },
+        "taskPlatform": { "type": "string", "maxLength": 32 },
+        "amount": { "type": "number" },
+        "symbol": { "type": "string", "maxLength": 16 },
+        "status": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "eventType", "titleKey", "counterparty", "amount", "symbol", "status", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Per-user notification item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "titleKey": { "type": "string", "maxLength": 64 },
+        "bodyKey": { "type": "string", "maxLength": 64 },
+        "category": { "type": "string", "enum": ["reward", "security", "referral", "system"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "titleKey", "bodyKey", "category", "read", "createdAt"]
+    },
+    "ReferralCodeIndex": {
+      "title": "ReferralCodeIndex",
+      "description": "O(1) mapping from unique referral code to referrer user UUID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "code": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "code", "createdAt"]
+    },
+    "Referral": {
+      "title": "Referral",
+      "description": "Immutable record keyed by referred user ID preventing duplicate referral redemptions.",
+      "type": "object",
+      "properties": {
+        "referredUserId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "referrerUserId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "referralCode": { "type": "string", "maxLength": 32 },
+        "rewardMilev": { "type": "number" },
+        "rewardXp": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["referredUserId", "referrerUserId", "referralCode", "rewardMilev", "rewardXp", "createdAt"]
+    },
+    "BalanceLedger": {
+      "title": "BalanceLedger",
+      "description": "Idempotency ledger preventing duplicate balance transfers.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["transfer"] },
+        "fromUserId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "toUserId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "amount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "idempotencyKey", "type", "fromUserId", "toUserId", "amount", "createdAt"]
+    },
+    "CommunityPost": {
+      "title": "CommunityPost",
+      "description": "Public pioneer community feed post.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "authorUserId": { "type": "string", "maxLength": 64 },
+        "authorName": { "type": "string", "maxLength": 128 },
+        "authorHandle": { "type": "string", "maxLength": 64 },
+        "authorVerified": { "type": "boolean" },
+        "authorRoleKey": { "type": "string", "enum": ["ecosystemTeam", "architecture", "pioneerMember"] },
+        "content": { "type": "string", "maxLength": 1000 },
+        "contentKey": { "type": "string", "maxLength": 64 },
+        "likesCount": { "type": "number" },
+        "sharesCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorName", "authorHandle", "authorVerified", "authorRoleKey", "content", "likesCount", "sharesCount", "createdAt"]
+    },
+    "CommunityPostLike": {
+      "title": "CommunityPostLike",
+      "description": "Per-user like marker on a community post.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "postId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "postId", "createdAt"]
+    },
+    "CommunityPostComment": {
+      "title": "CommunityPostComment",
+      "description": "Comment nested under a community post.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "postId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "authorUserId": { "type": "string", "maxLength": 64 },
+        "authorName": { "type": "string", "maxLength": 128 },
+        "authorHandle": { "type": "string", "maxLength": 64 },
+        "text": { "type": "string", "maxLength": 500 },
+        "textKey": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "postId", "authorName", "authorHandle", "text", "createdAt"]
+    },
+    "SystemConfig": {
+      "title": "SystemConfig",
+      "description": "Server-controlled global configuration and seeding markers.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string", "maxLength": 64 },
+        "maintenanceMode": { "type": "boolean" },
+        "dailyBonusMilev": { "type": "number" },
+        "dailyBonusXp": { "type": "number" },
+        "referralRewardMilev": { "type": "number" },
+        "updatedByUserId": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable administrative action audit trail.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "actorUserId": { "type": "string", "format": "uuid", "maxLength": 64 },
+        "action": { "type": "string", "maxLength": 64 },
+        "targetType": { "type": "string", "maxLength": 64 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "metadata": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUserId", "action", "targetType", "targetId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Authoritative user profiles, RBAC roles, and MILEV balances managed strictly via backend Admin SDK."
+    },
+    "/users/{userId}/activity_events/{eventId}": {
+      "schema": { "$ref": "#/entities/ActivityEvent" },
+      "description": "Per-user activity history subcollection."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "Per-user notification subcollection."
+    },
+    "/telegram_users/{telegramUserId}": {
+      "schema": { "$ref": "#/entities/TelegramUserIndex" },
+      "description": "Telegram ID to internal user UUID index."
+    },
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/UsernameIndex" },
+      "description": "Normalized Telegram username lookup index."
+    },
+    "/user_preferences/{userId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "User UI theme, language, and notification settings."
+    },
+    "/user_sessions/{tokenHash}": {
+      "schema": { "$ref": "#/entities/UserSession" },
+      "description": "Server-only hashed session records."
+    },
+    "/session_ids/{sessionId}": {
+      "schema": { "$ref": "#/entities/SessionIdIndex" },
+      "description": "Server-only session ID lookup index."
+    },
+    "/reward_progress/{userId}": {
+      "schema": { "$ref": "#/entities/RewardProgress" },
+      "description": "Authoritative XP, streaks, daily claims, and completed task IDs."
+    },
+    "/referral_codes/{code}": {
+      "schema": { "$ref": "#/entities/ReferralCodeIndex" },
+      "description": "Unique referral code index."
+    },
+    "/referrals/{userId}": {
+      "schema": { "$ref": "#/entities/Referral" },
+      "description": "Immutable one-time referral redemption record per referred user."
+    },
+    "/balance_ledger/{ledgerId}": {
+      "schema": { "$ref": "#/entities/BalanceLedger" },
+      "description": "Idempotent MILEV balance transfer ledger."
+    },
+    "/community_posts/{postId}": {
+      "schema": { "$ref": "#/entities/CommunityPost" },
+      "description": "Community feed posts."
+    },
+    "/community_posts/{postId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/CommunityPostLike" },
+      "description": "Per-user post likes."
+    },
+    "/community_posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/CommunityPostComment" },
+      "description": "Comments on community posts."
+    },
+    "/system_config/{configKey}": {
+      "schema": { "$ref": "#/entities/SystemConfig" },
+      "description": "Global platform configuration and seed state."
+    },
+    "/admin_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable administrative audit logs."
+    }
+  }
+}

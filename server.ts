@@ -1,7 +1,12 @@
 import 'dotenv/config';
 import { createApp } from './backend/src/app.js';
-import { loadConfig } from './backend/src/config/env.js';
+import { loadConfig, resolveActiveStorageBackend } from './backend/src/config/env.js';
 import { DevMemoryRepository } from './backend/src/database/devMemoryRepository.js';
+import { getFirebaseFirestore } from './backend/src/database/firebaseAdmin.js';
+import {
+  createAdminFirestoreAdapter,
+  FirestoreRepository,
+} from './backend/src/database/firestoreRepository.js';
 import { runMigrations } from './backend/src/database/migrations.js';
 import { createPgPool, PostgresRepository } from './backend/src/database/postgresRepository.js';
 import type { MilevRepository } from './backend/src/database/types.js';
@@ -30,9 +35,18 @@ async function startServer(): Promise<void> {
     ...process.env,
     PORT: String(port),
   });
+  const activeBackend = resolveActiveStorageBackend(config);
 
   let repo: MilevRepository;
-  if (config.databaseUrl) {
+  if (activeBackend === 'firestore') {
+    const db = getFirebaseFirestore(config);
+    const firestoreRepo = new FirestoreRepository(createAdminFirestoreAdapter(db));
+    await firestoreRepo.seedSystemCommunityPosts();
+    repo = firestoreRepo;
+    logger.info('Connected to Firebase Cloud Firestore storage', {
+      projectId: config.firebaseProjectId,
+    });
+  } else if (activeBackend === 'postgres' && config.databaseUrl) {
     const pool = createPgPool(config.databaseUrl);
     await runMigrations(pool);
     const pgRepo = new PostgresRepository(pool);
@@ -41,11 +55,13 @@ async function startServer(): Promise<void> {
     logger.info('Connected to PostgreSQL storage');
   } else {
     if (config.nodeEnv === 'production') {
-      throw new Error('DATABASE_URL is required in production mode.');
+      throw new Error(
+        'Production database is not configured (Firebase Admin credentials or DATABASE_URL required).'
+      );
     }
     repo = new DevMemoryRepository();
     logger.warn(
-      'DATABASE_URL not set — running with development-only in-memory repository (data resets on restart).'
+      'No Firebase Admin credentials or DATABASE_URL set — running with development-only in-memory repository (data resets on restart).'
     );
   }
 

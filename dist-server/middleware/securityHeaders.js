@@ -13,11 +13,11 @@ export function createSecurityHeadersMiddleware(config) {
         else if (config.nodeEnv === 'production') {
             res.setHeader('Content-Security-Policy', [
                 "default-src 'self'",
-                "script-src 'self' https://telegram.org",
+                "script-src 'self' https://telegram.org https://www.googletagmanager.com",
                 "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
                 "font-src 'self' https://fonts.gstatic.com",
                 "img-src 'self' data: https:",
-                "connect-src 'self'",
+                "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.google-analytics.com https://*.analytics.google.com",
                 "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org",
             ].join('; '));
         }

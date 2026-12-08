@@ -1,0 +1,104 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Default-Deny Safety Net:
+    // MILEV uses Telegram Mini App HMAC verification + Render Express Admin SDK.
+    // Direct client SDK access to Cloud Firestore documents is completely blocked
+    // so Web API keys cannot read PII or mutate balances, roles, rewards, sessions,
+    // referrals, system config, or audit logs.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Server-only authoritative user documents & sensitive fields (role, milevBalance)
+    match /users/{userId} {
+      allow get, create, update, delete: if isValidId(userId) && false;
+      allow list: if false;
+
+      match /activity_events/{eventId} {
+        allow get, create, update, delete: if isValidId(userId) && isValidId(eventId) && false;
+        allow list: if false;
+      }
+
+      match /notifications/{notificationId} {
+        allow get, create, update, delete: if isValidId(userId) && isValidId(notificationId) && false;
+        allow list: if false;
+      }
+    }
+
+    match /telegram_users/{telegramUserId} {
+      allow get, create, update, delete: if isValidId(telegramUserId) && false;
+      allow list: if false;
+    }
+
+    match /usernames/{username} {
+      allow get, create, update, delete: if isValidId(username) && false;
+      allow list: if false;
+    }
+
+    match /user_preferences/{userId} {
+      allow get, create, update, delete: if isValidId(userId) && false;
+      allow list: if false;
+    }
+
+    match /user_sessions/{tokenHash} {
+      allow get, create, update, delete: if isValidId(tokenHash) && false;
+      allow list: if false;
+    }
+
+    match /session_ids/{sessionId} {
+      allow get, create, update, delete: if isValidId(sessionId) && false;
+      allow list: if false;
+    }
+
+    match /reward_progress/{userId} {
+      allow get, create, update, delete: if isValidId(userId) && false;
+      allow list: if false;
+    }
+
+    match /referral_codes/{code} {
+      allow get, create, update, delete: if isValidId(code) && false;
+      allow list: if false;
+    }
+
+    match /referrals/{userId} {
+      allow get, create, update, delete: if isValidId(userId) && false;
+      allow list: if false;
+    }
+
+    match /balance_ledger/{ledgerId} {
+      allow get, create, update, delete: if isValidId(ledgerId) && false;
+      allow list: if false;
+    }
+
+    match /community_posts/{postId} {
+      allow get, create, update, delete: if isValidId(postId) && false;
+      allow list: if false;
+
+      match /likes/{userId} {
+        allow get, create, update, delete: if isValidId(postId) && isValidId(userId) && false;
+        allow list: if false;
+      }
+
+      match /comments/{commentId} {
+        allow get, create, update, delete: if isValidId(postId) && isValidId(commentId) && false;
+        allow list: if false;
+      }
+    }
+
+    match /system_config/{configKey} {
+      allow get, create, update, delete: if isValidId(configKey) && false;
+      allow list: if false;
+    }
+
+    match /admin_audit_logs/{logId} {
+      allow get, create, update, delete: if isValidId(logId) && false;
+      allow list: if false;
+    }
+  }
+}

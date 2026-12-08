@@ -1,10 +1,11 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
 import { MilevLogo } from './components/ui/MilevLogo';
 import { LoadingState } from './components/ui/StateViews';
 import { AppProvider, useApp } from './contexts/AppContext';
 import { AppShell } from './layouts/AppShell';
 import { WelcomeAuthScreen } from './pages/WelcomeAuthScreen';
+import { initFirebaseAnalytics } from './services/firebase';
 
 const HomePage = lazy(() => import('./pages/HomePage').then((m) => ({ default: m.HomePage })));
 const WalletPage = lazy(() => import('./pages/WalletPage').then((m) => ({ default: m.WalletPage })));
@@ -93,6 +94,10 @@ const RootGate: React.FC = () => {
 };
 
 export default function App() {
+  useEffect(() => {
+    void initFirebaseAnalytics();
+  }, []);
+
   return (
     <AppProvider>
       <RootGate />

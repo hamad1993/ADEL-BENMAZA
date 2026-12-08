@@ -5,13 +5,17 @@ import { fileURLToPath } from 'node:url';
 import { createCorsMiddleware } from './middleware/cors.js';
 import { createErrorHandlerMiddleware } from './middleware/errorHandler.js';
 import { createRateLimitMiddleware } from './middleware/rateLimit.js';
+import { createRequireAdminMiddleware } from './middleware/requireAdmin.js';
 import { createRequireAuthMiddleware } from './middleware/requireAuth.js';
 import { createRequireCsrfMiddleware } from './middleware/requireCsrf.js';
 import { createSecurityHeadersMiddleware } from './middleware/securityHeaders.js';
 import { createActivityRouter } from './modules/activity/activity.routes.js';
+import { createAdminRouter } from './modules/admin/admin.routes.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createCommunityRouter } from './modules/community/community.routes.js';
+import { createNotificationsRouter } from './modules/notifications/notifications.routes.js';
 import { createPreferencesRouter } from './modules/preferences/preferences.routes.js';
+import { createReferralsRouter } from './modules/referrals/referrals.routes.js';
 import { createRewardsRouter } from './modules/rewards/rewards.routes.js';
 import { createUsersRouter } from './modules/users/users.routes.js';
 import { NotFoundError } from './utils/errors.js';
@@ -40,20 +44,34 @@ export function createApp(options) {
     });
     app.use('/api', globalLimiter);
     const requireAuth = createRequireAuthMiddleware(config, repo);
+    const requireAdmin = createRequireAdminMiddleware();
     const requireCsrf = createRequireCsrfMiddleware(config);
     app.get('/api/health', async (_req, res, next) => {
         try {
             const dbOk = await repo.healthCheck();
-            const isPostgres = repo.kind === 'postgres';
+            const dbMeta = repo.kind === 'firestore'
+                ? {
+                    connected: dbOk,
+                    type: 'firestore',
+                    provider: 'firebase-cloud-firestore',
+                    projectId: config.firebaseProjectId,
+                }
+                : repo.kind === 'postgres'
+                    ? {
+                        connected: dbOk,
+                        type: 'postgresql',
+                        provider: 'neon-compatible-pg',
+                    }
+                    : {
+                        connected: dbOk,
+                        type: 'memory-dev-fallback',
+                        provider: 'in-memory',
+                    };
             res.status(dbOk ? 200 : 503).json({
                 status: dbOk ? 'ok' : 'degraded',
                 environment: config.nodeEnv,
                 storage: repo.kind,
-                database: {
-                    connected: dbOk,
-                    type: isPostgres ? 'postgresql' : 'memory-dev-fallback',
-                    provider: isPostgres ? 'neon-compatible-pg' : 'in-memory',
-                },
+                database: dbMeta,
                 telegramConfigured: Boolean(config.telegramBotToken),
             });
         }
@@ -68,11 +86,14 @@ export function createApp(options) {
         requireCsrf,
         authRateLimit: authLimiter,
     }));
-    app.use('/api/users', createUsersRouter({ repo, requireAuth }));
+    app.use('/api/users', createUsersRouter({ repo, requireAuth, requireCsrf }));
     app.use('/api/users', createPreferencesRouter({ repo, requireAuth, requireCsrf }));
     app.use('/api/activity', createActivityRouter({ repo, requireAuth }));
     app.use('/api/rewards', createRewardsRouter({ repo, requireAuth, requireCsrf }));
+    app.use('/api/referrals', createReferralsRouter({ repo, requireAuth, requireCsrf }));
+    app.use('/api/notifications', createNotificationsRouter({ repo, requireAuth, requireCsrf }));
     app.use('/api/community', createCommunityRouter({ repo, requireAuth, requireCsrf }));
+    app.use('/api/admin', createAdminRouter({ repo, requireAuth, requireAdmin, requireCsrf }));
     app.use('/api', (_req, _res, next) => {
         next(new NotFoundError('ENDPOINT_NOT_FOUND', 'API endpoint not found.'));
     });

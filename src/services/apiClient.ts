@@ -235,8 +235,29 @@ export const apiClient = {
     request<{
       user: BackendPublicUser;
       preferences: BackendPreferences;
-      summary: { xp: number; streakDays: number; actionsCount: number };
+      summary: {
+        xp: number;
+        streakDays: number;
+        actionsCount: number;
+        milevBalance?: number;
+        referralCode?: string;
+      };
     }>('/api/users/me'),
+
+  getBalance: () =>
+    request<{
+      balance: { userId: string; milevBalance: number; updatedAt: string };
+    }>('/api/users/me/balance'),
+
+  transferMilev: (payload: { recipient: string; amount: number; idempotencyKey: string }) =>
+    request<{
+      alreadyProcessed: boolean;
+      balance: { userId: string; milevBalance: number; updatedAt: string };
+      senderEvent: BackendActivityItem;
+    }>('/api/users/me/transfers', {
+      method: 'POST',
+      body: payload,
+    }),
 
   updatePreferences: (patch: Partial<AppSettings>) =>
     request<{ preferences: BackendPreferences }>('/api/users/me/preferences', {
@@ -262,6 +283,52 @@ export const apiClient = {
       progress: BackendRewardProgress;
       activityEvent?: BackendActivityItem;
     }>(`/api/rewards/tasks/${encodeURIComponent(taskId)}/complete`, { method: 'POST' }),
+
+  getReferralSummary: () =>
+    request<{
+      summary: {
+        referralCode: string;
+        referredByUserId: string | null;
+        totalReferrals: number;
+        totalEarnedMilev: number;
+      };
+    }>('/api/referrals/me'),
+
+  applyReferralCode: (referralCode: string) =>
+    request<{
+      alreadyApplied: boolean;
+      referral: {
+        referredUserId: string;
+        referrerUserId: string;
+        referralCode: string;
+        rewardMilev: number;
+        rewardXp: number;
+        createdAt: string;
+      };
+      balance: { userId: string; milevBalance: number; updatedAt: string };
+      progress: BackendRewardProgress;
+    }>('/api/referrals/apply', {
+      method: 'POST',
+      body: { referralCode },
+    }),
+
+  getNotifications: () =>
+    request<{
+      items: Array<{
+        id: string;
+        userId: string;
+        titleKey: string;
+        bodyKey: string;
+        category: 'reward' | 'security' | 'referral' | 'system';
+        read: boolean;
+        createdAt: string;
+      }>;
+    }>('/api/notifications'),
+
+  markAllNotificationsRead: () =>
+    request<{ ok: boolean; updatedCount: number }>('/api/notifications/read-all', {
+      method: 'POST',
+    }),
 
   getCommunityPosts: () =>
     request<{ posts: BackendCommunityPost[] }>('/api/community/posts'),

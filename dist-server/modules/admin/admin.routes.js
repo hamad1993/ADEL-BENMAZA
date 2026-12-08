@@ -1,0 +1,76 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { validateBody } from '../../middleware/validate.js';
+import { BadRequestError, NotFoundError } from '../../utils/errors.js';
+const updateSystemConfigSchema = z
+    .object({
+    maintenanceMode: z.boolean().optional(),
+    dailyBonusMilev: z.number().positive().max(1000).optional(),
+    dailyBonusXp: z.number().int().positive().max(5000).optional(),
+    referralRewardMilev: z.number().positive().max(1000).optional(),
+})
+    .strict()
+    .refine((v) => Object.keys(v).length > 0, {
+    message: 'At least one configuration field must be provided.',
+});
+const updateUserRoleSchema = z
+    .object({
+    role: z.enum(['pioneer', 'admin']),
+})
+    .strict();
+const uuidParamSchema = z.string().uuid();
+export function createAdminRouter(deps) {
+    const router = Router();
+    router.get('/config', deps.requireAuth, deps.requireAdmin, async (_req, res, next) => {
+        try {
+            if (!deps.repo.getSystemConfig) {
+                throw new NotFoundError('FEATURE_UNAVAILABLE', 'System config is not supported on this store.');
+            }
+            const systemConfig = await deps.repo.getSystemConfig();
+            res.status(200).json({ config: systemConfig });
+        }
+        catch (err) {
+            next(err);
+        }
+    });
+    router.patch('/config', deps.requireAuth, deps.requireAdmin, deps.requireCsrf, validateBody(updateSystemConfigSchema), async (req, res, next) => {
+        try {
+            if (!deps.repo.updateSystemConfig) {
+                throw new NotFoundError('FEATURE_UNAVAILABLE', 'System config updates are not supported on this store.');
+            }
+            const patch = req.body;
+            const systemConfig = await deps.repo.updateSystemConfig(req.auth.user.id, patch);
+            res.status(200).json({ config: systemConfig });
+        }
+        catch (err) {
+            next(err);
+        }
+    });
+    router.patch('/users/:userId/role', deps.requireAuth, deps.requireAdmin, deps.requireCsrf, validateBody(updateUserRoleSchema), async (req, res, next) => {
+        try {
+            if (!deps.repo.updateUserRole) {
+                throw new NotFoundError('FEATURE_UNAVAILABLE', 'User role management is not supported on this store.');
+            }
+            const parsedId = uuidParamSchema.safeParse(req.params.userId);
+            if (!parsedId.success) {
+                throw new BadRequestError('INVALID_USER_ID', 'Invalid target user identifier.');
+            }
+            const { role } = req.body;
+            const updatedUser = await deps.repo.updateUserRole(req.auth.user.id, parsedId.data, role);
+            res.status(200).json({ user: updatedUser });
+        }
+        catch (err) {
+            next(err);
+        }
+    });
+    router.get('/audit-logs', deps.requireAuth, deps.requireAdmin, async (_req, res, next) => {
+        try {
+            const items = deps.repo.listAuditLogs ? await deps.repo.listAuditLogs(50) : [];
+            res.status(200).json({ items });
+        }
+        catch (err) {
+            next(err);
+        }
+    });
+    return router;
+}
