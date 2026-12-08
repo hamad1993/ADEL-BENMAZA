@@ -102,6 +102,51 @@ export class ApiClientError extends Error {
   }
 }
 
+export const DEFAULT_PRODUCTION_API_BASE_URL = 'https://milev.onrender.com';
+
+export function resolveApiBaseUrl(env?: {
+  VITE_API_BASE_URL?: string;
+  PROD?: boolean;
+}): string {
+  const rawEnvUrl =
+    env !== undefined
+      ? env.VITE_API_BASE_URL
+      : typeof import.meta.env !== 'undefined'
+        ? import.meta.env.VITE_API_BASE_URL
+        : undefined;
+  const isProd =
+    env !== undefined
+      ? Boolean(env.PROD)
+      : typeof import.meta.env !== 'undefined'
+        ? Boolean(import.meta.env.PROD)
+        : false;
+
+  const trimmed = typeof rawEnvUrl === 'string' ? rawEnvUrl.trim() : '';
+  if (trimmed) {
+    const normalized = trimmed.replace(/\/+$/, '');
+    if (normalized.startsWith('/')) {
+      return normalized;
+    }
+    try {
+      const parsed = new URL(normalized);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        const cleanPath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
+        return `${parsed.origin}${cleanPath}`;
+      }
+    } catch {
+      // Handled below
+    }
+    throw new Error('Invalid VITE_API_BASE_URL: expected an http(s) URL or relative path.');
+  }
+
+  return isProd ? DEFAULT_PRODUCTION_API_BASE_URL : '';
+}
+
+export function buildApiUrl(path: string, baseUrl: string = resolveApiBaseUrl()): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return baseUrl ? `${baseUrl}${normalizedPath}` : normalizedPath;
+}
+
 // Held strictly in JS memory (never persisted in localStorage/sessionStorage)
 let memoryCsrfToken: string | null = null;
 
@@ -118,7 +163,7 @@ async function request<T>(
   } = {}
 ): Promise<T> {
   const method = options.method ?? 'GET';
-  const timeoutMs = options.timeoutMs ?? 8000;
+  const timeoutMs = options.timeoutMs ?? 20000;
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
@@ -134,7 +179,7 @@ async function request<T>(
   }
 
   try {
-    const response = await fetch(path, {
+    const response = await fetch(buildApiUrl(path), {
       method,
       headers,
       credentials: 'include',

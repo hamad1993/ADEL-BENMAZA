@@ -3,10 +3,14 @@ import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
-import type { AppConfig } from '../src/config/env.js';
+import { loadConfig, type AppConfig } from '../src/config/env.js';
 import { DevMemoryRepository } from '../src/database/devMemoryRepository.js';
 import { signTelegramInitDataForTest } from '../src/security/telegramAuth.js';
-import type { BackendAuthResponse } from '../../src/services/apiClient.js';
+import {
+  buildApiUrl,
+  resolveApiBaseUrl,
+  type BackendAuthResponse,
+} from '../../src/services/apiClient.js';
 import {
   resolveDevDemoTransition,
   resolveInitialSessionRestore,
@@ -276,6 +280,140 @@ test('End-to-end session restoration handles first-time user creation, returning
     assert.equal(reAuthBody.user.id, signInBody.user.id);
     assert.equal(reAuthBody.preferences.language, 'ar');
     assert.equal(reAuthBody.preferences.theme, 'light');
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+  }
+});
+
+test('resolveApiBaseUrl defaults to Render in production, supports VITE_API_BASE_URL override, and keeps dev relative', () => {
+  assert.equal(resolveApiBaseUrl({ PROD: true }), 'https://milev.onrender.com');
+  assert.equal(
+    buildApiUrl('/api/auth/me', resolveApiBaseUrl({ PROD: true })),
+    'https://milev.onrender.com/api/auth/me'
+  );
+
+  assert.equal(
+    resolveApiBaseUrl({ PROD: true, VITE_API_BASE_URL: 'https://custom.milev.example/' }),
+    'https://custom.milev.example'
+  );
+  assert.equal(resolveApiBaseUrl({ PROD: false }), '');
+  assert.equal(buildApiUrl('/api/rewards/progress', ''), '/api/rewards/progress');
+
+  assert.throws(
+    () => resolveApiBaseUrl({ PROD: true, VITE_API_BASE_URL: 'javascript:alert(1)' }),
+    /Invalid VITE_API_BASE_URL/
+  );
+});
+
+test('Cross-origin Vercel frontend -> Render backend preserves CORS, Secure SameSite=None Partitioned cookies, CSRF, and Telegram auth', async () => {
+  const repo = new DevMemoryRepository();
+  const prodConfig = loadConfig({
+    NODE_ENV: 'production',
+    PORT: '4000',
+    DATABASE_URL: 'postgres://user:pass@localhost:5432/milev_test',
+    TELEGRAM_BOT_TOKEN: BOT_TOKEN,
+    SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
+  });
+
+  assert.deepEqual(prodConfig.appOrigins, ['https://timgad-tawny.vercel.app']);
+  assert.equal(prodConfig.trustProxy, true);
+
+  const app = createApp({ config: prodConfig, repo, enableRateLimit: false });
+  const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const vercelOrigin = 'https://timgad-tawny.vercel.app';
+
+  try {
+    // 1. Preflight OPTIONS from Vercel origin succeeds
+    const preflightRes = await fetch(`${baseUrl}/api/auth/telegram`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: vercelOrigin,
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'Content-Type, X-CSRF-Token',
+      },
+    });
+    assert.equal(preflightRes.status, 204);
+    assert.equal(preflightRes.headers.get('access-control-allow-origin'), vercelOrigin);
+    assert.equal(preflightRes.headers.get('access-control-allow-credentials'), 'true');
+    assert.ok(preflightRes.headers.get('access-control-allow-headers')?.includes('X-CSRF-Token'));
+
+    // 2. Telegram initData sign-in from Vercel origin issues HttpOnly Secure SameSite=None Partitioned cookie
+    const initData = signTelegramInitDataForTest(
+      {
+        auth_date: String(Math.floor(Date.now() / 1000)),
+        query_id: 'vercel-render-e2e',
+        user: JSON.stringify({
+          id: 778899,
+          first_name: 'Adel',
+          username: 'adel_milev',
+          language_code: 'ar',
+        }),
+      },
+      BOT_TOKEN
+    );
+
+    const authRes = await fetch(`${baseUrl}/api/auth/telegram`, {
+      method: 'POST',
+      headers: {
+        Origin: vercelOrigin,
+        'Content-Type': 'application/json',
+        'X-Forwarded-Proto': 'https',
+        'X-Forwarded-Host': 'milev.onrender.com',
+      },
+      body: JSON.stringify({ initData }),
+    });
+    assert.equal(authRes.status, 200);
+    assert.equal(authRes.headers.get('access-control-allow-origin'), vercelOrigin);
+    assert.equal(authRes.headers.get('access-control-allow-credentials'), 'true');
+
+    const setCookie = authRes.headers.get('set-cookie') || '';
+    assert.ok(setCookie.includes('HttpOnly'));
+    assert.ok(setCookie.includes('Secure'));
+    assert.ok(setCookie.includes('SameSite=None'));
+    assert.ok(setCookie.includes('Partitioned'));
+
+    const cookieMatch = /milev_session=([^;]+)/.exec(setCookie);
+    assert.ok(cookieMatch);
+    const cookieHeader = `milev_session=${cookieMatch[1]}`;
+    const authBody = (await authRes.json()) as BackendAuthResponse;
+
+    // 3. Authenticated cross-origin GET + PATCH with cookie and CSRF token succeed
+    const meRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: {
+        Origin: vercelOrigin,
+        Cookie: cookieHeader,
+      },
+    });
+    assert.equal(meRes.status, 200);
+    assert.equal(meRes.headers.get('access-control-allow-origin'), vercelOrigin);
+
+    const patchRes = await fetch(`${baseUrl}/api/users/me/preferences`, {
+      method: 'PATCH',
+      headers: {
+        Origin: vercelOrigin,
+        'Content-Type': 'application/json',
+        Cookie: cookieHeader,
+        'X-CSRF-Token': authBody.csrfToken,
+      },
+      body: JSON.stringify({ theme: 'light' }),
+    });
+    assert.equal(patchRes.status, 200);
+
+    // 4. Untrusted origin is strictly rejected
+    const blockedRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: {
+        Origin: 'https://evil-attacker.example',
+        Cookie: cookieHeader,
+      },
+    });
+    assert.equal(blockedRes.status, 403);
+    assert.equal(blockedRes.headers.get('access-control-allow-origin'), null);
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));

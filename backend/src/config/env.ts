@@ -15,10 +15,13 @@ export interface AppConfig {
   trustProxy: boolean;
 }
 
+export const DEFAULT_PRODUCTION_APP_ORIGIN = 'https://timgad-tawny.vercel.app';
+
 const rawEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   APP_ORIGIN: z.string().optional(),
+  FRONTEND_URL: z.string().optional(),
   APP_URL: z.string().optional(),
   DATABASE_URL: z.string().optional(),
   TELEGRAM_BOT_TOKEN: z.string().optional(),
@@ -28,7 +31,12 @@ const rawEnvSchema = z.object({
   TRUST_PROXY: z.enum(['true', 'false', '1', '0']).optional(),
 });
 
-function parseOrigins(rawOrigin?: string, fallbackAppUrl?: string, nodeEnv: NodeEnv = 'development'): string[] {
+function parseOrigins(
+  rawOrigin?: string,
+  rawFrontendUrl?: string,
+  fallbackAppUrl?: string,
+  nodeEnv: NodeEnv = 'development'
+): string[] {
   const candidates: string[] = [];
 
   if (rawOrigin) {
@@ -36,12 +44,23 @@ function parseOrigins(rawOrigin?: string, fallbackAppUrl?: string, nodeEnv: Node
       const trimmed = part.trim();
       if (trimmed) candidates.push(trimmed);
     }
-  } else if (fallbackAppUrl && fallbackAppUrl !== 'MY_APP_URL') {
-    candidates.push(fallbackAppUrl.trim());
+  }
+  if (rawFrontendUrl) {
+    for (const part of rawFrontendUrl.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed) candidates.push(trimmed);
+    }
   }
 
-  if (candidates.length === 0 && nodeEnv !== 'production') {
-    candidates.push('http://localhost:3000', 'http://127.0.0.1:3000');
+  if (candidates.length === 0) {
+    if (fallbackAppUrl && fallbackAppUrl !== 'MY_APP_URL') {
+      candidates.push(fallbackAppUrl.trim());
+    }
+    if (nodeEnv === 'production') {
+      candidates.push(DEFAULT_PRODUCTION_APP_ORIGIN);
+    } else if (candidates.length === 0) {
+      candidates.push('http://localhost:3000', 'http://127.0.0.1:3000');
+    }
   }
 
   const validOrigins: string[] = [];
@@ -63,7 +82,12 @@ export function loadConfig(envSource: NodeJS.ProcessEnv = process.env): AppConfi
   const telegramBotToken = parsed.TELEGRAM_BOT_TOKEN?.trim() || null;
   const rawSessionSecret = parsed.SESSION_SECRET?.trim() || '';
 
-  const appOrigins = parseOrigins(parsed.APP_ORIGIN, parsed.APP_URL, nodeEnv);
+  const appOrigins = parseOrigins(
+    parsed.APP_ORIGIN,
+    parsed.FRONTEND_URL,
+    parsed.APP_URL,
+    nodeEnv
+  );
 
   if (nodeEnv === 'production') {
     if (!databaseUrl) {

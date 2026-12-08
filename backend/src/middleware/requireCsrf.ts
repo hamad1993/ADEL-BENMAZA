@@ -15,10 +15,13 @@ export function createRequireCsrfMiddleware(config: AppConfig) {
     const originHeader = req.headers.origin;
     if (originHeader) {
       const hostHeader = req.headers['x-forwarded-host'] || req.headers.host;
+      const rawHost = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+      const hostValue = typeof rawHost === 'string' ? rawHost.split(',')[0].trim() : undefined;
       const sameHostAllowed =
-        typeof hostHeader === 'string' &&
-        (originHeader === `https://${hostHeader}` ||
-          (config.nodeEnv !== 'production' && originHeader === `http://${hostHeader}`));
+        typeof hostValue === 'string' &&
+        hostValue.length > 0 &&
+        (originHeader === `https://${hostValue}` ||
+          (config.nodeEnv !== 'production' && originHeader === `http://${hostValue}`));
 
       if (!allowedOrigins.has(originHeader) && !sameHostAllowed) {
         next(new ForbiddenError('CSRF_ORIGIN_MISMATCH', 'Origin header validation failed.'));
