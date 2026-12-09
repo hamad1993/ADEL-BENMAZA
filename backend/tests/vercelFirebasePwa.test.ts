@@ -19,6 +19,7 @@ import {
 } from '../../api/_lib/firebase.js';
 import type { ServerlessRequest, ServerlessResponse } from '../../api/_lib/http.js';
 import {
+  createDefaultAuthSessionState,
   formatUserHandle,
   resolveFirebaseSessionSync,
   resolveSourceLabelKey,
@@ -37,7 +38,6 @@ import {
   type FirestoreTransaction,
   type FirestoreWhereOperator,
 } from '../src/database/firestoreRepository.js';
-import { signTelegramInitDataForTest } from '../src/security/telegramAuth.js';
 import { UnauthorizedError } from '../src/utils/errors.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -295,10 +295,7 @@ async function invokeServerless(
   };
 }
 
-function buildTestRuntime(
-  tokens: Record<string, VerifiedFirebaseToken>,
-  telegramBotToken = ''
-): {
+function buildTestRuntime(tokens: Record<string, VerifiedFirebaseToken>): {
   runtime: ServerlessRuntime;
   repo: FirestoreRepository;
   claimsSynced: Array<{ uid: string; role: string }>;
@@ -314,7 +311,6 @@ function buildTestRuntime(
     FIREBASE_PROJECT_ID: 'milev-6d087',
     FIREBASE_CLIENT_EMAIL: 'test@milev-6d087.iam.gserviceaccount.com',
     FIREBASE_PRIVATE_KEY: 'test-private-key',
-    ...(telegramBotToken ? { TELEGRAM_BOT_TOKEN: telegramBotToken } : {}),
   });
 
   const runtime: ServerlessRuntime = {
@@ -335,9 +331,9 @@ function buildTestRuntime(
   return { runtime, repo, claimsSynced };
 }
 
-test('Vercel Serverless API enforces Firebase Auth verification, email gating, RBAC custom claims, and safe DTO projection', async () => {
+test('Vercel Serverless API enforces Firebase Auth, optional email verification, Custom Claims RBAC, and removes legacy routes', async () => {
   const tokens: Record<string, VerifiedFirebaseToken> = {
-    'firebase_test_token_verified_1': {
+    firebase_test_token_verified_1: {
       uid: 'fb_uid_verified_1',
       email: 'pioneer1@example.com',
       emailVerified: true,
@@ -346,7 +342,7 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
       signInProvider: 'google.com',
       customClaims: {},
     },
-    'firebase_test_token_verified_2': {
+    firebase_test_token_verified_2: {
       uid: 'fb_uid_verified_2',
       email: 'pioneer2@example.com',
       emailVerified: true,
@@ -355,7 +351,7 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
       signInProvider: 'password',
       customClaims: {},
     },
-    'firebase_test_token_unverified': {
+    firebase_test_token_unverified: {
       uid: 'fb_uid_unverified',
       email: 'unverified@example.com',
       emailVerified: false,
@@ -364,7 +360,7 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
       signInProvider: 'password',
       customClaims: {},
     },
-    'firebase_test_token_admin_role': {
+    firebase_test_token_admin_role: {
       uid: 'fb_uid_admin',
       email: 'admin@milev.app',
       emailVerified: true,
@@ -380,7 +376,7 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
   setServerlessTestRuntimeOverride(runtime);
 
   try {
-    // 1. Health check reports Firebase Auth + Firestore
+    // 1. Health check reports Firebase Auth + Firestore cleanly (no Telegram status)
     const healthRes = await invokeServerless(healthHandler, {
       method: 'GET',
       url: '/api/health',
@@ -389,8 +385,33 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
     assert.equal(healthRes.json.authMode, 'firebase-auth');
     assert.equal(healthRes.json.database.provider, 'firebase-cloud-firestore');
     assert.equal(healthRes.json.database.projectId, 'milev-6d087');
+    assert.equal('telegramConfigured' in healthRes.json, false);
 
-    // 2. Create two verified Firebase sessions & sync profiles
+    // 2. Removed legacy routes respond 404
+    const removedTelegramRoute = await invokeServerless(authHandler, {
+      method: 'POST',
+      url: '/api/auth/telegram',
+      body: { initData: 'test' },
+    });
+    assert.equal(removedTelegramRoute.status, 404);
+
+    const removedLegacyRoute = await invokeServerless(authHandler, {
+      method: 'POST',
+      url: '/api/auth/link-legacy',
+      headers: { authorization: 'Bearer firebase_test_token_verified_1' },
+      body: { recoveryCode: 'ABC123' },
+    });
+    assert.equal(removedLegacyRoute.status, 404);
+
+    const removedAdminCodeRoute = await invokeServerless(adminHandler, {
+      method: 'POST',
+      url: '/api/admin/legacy-recovery-codes',
+      headers: { authorization: 'Bearer firebase_test_token_admin_role' },
+      body: { targetUserId: '123' },
+    });
+    assert.equal(removedAdminCodeRoute.status, 404);
+
+    // 3. Create two verified Firebase sessions & sync profiles
     const s1 = await invokeServerless(authHandler, {
       method: 'POST',
       url: '/api/auth/session',
@@ -401,7 +422,7 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
     assert.equal(s1.json.user.email, 'pioneer1@example.com');
     assert.equal(s1.json.user.emailVerified, true);
     assert.equal(s1.json.user.firebaseUid, 'fb_uid_verified_1');
-    assert.equal(s1.json.user.telegramUserId, null);
+    assert.equal('telegramUserId' in s1.json.user, false);
 
     const s2 = await invokeServerless(authHandler, {
       method: 'POST',
@@ -410,7 +431,7 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
     });
     assert.equal(s2.status, 200);
 
-    // 3. Unverified email user can sync session profile but is blocked (403) on sensitive mutations
+    // 4. Unverified email user (emailVerified: false) enters directly and is NOT blocked by API mutations
     const su = await invokeServerless(authHandler, {
       method: 'POST',
       url: '/api/auth/session',
@@ -418,45 +439,50 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
     });
     assert.equal(su.status, 200);
     assert.equal(su.json.user.emailVerified, false);
+    assert.equal(su.json.emailVerified, false);
 
-    for (const check of [
-      {
-        handler: rewardsHandler,
-        url: '/api/rewards/daily-claim',
-        body: {},
-      },
-      {
-        handler: usersHandler,
-        url: '/api/users/me/transfers',
-        body: { recipient: s2.json.user.id, amount: 10, idempotencyKey: 'key-unverified-1' },
-      },
-      {
-        handler: referralsHandler,
-        url: '/api/referrals/apply',
-        body: { code: s1.json.user.referralCode },
-      },
-      {
-        handler: communityHandler,
-        url: '/api/community/posts',
-        body: { content: 'Should fail for unverified email' },
-      },
-      {
-        handler: authHandler,
-        url: '/api/auth/link-legacy',
-        body: { recoveryCode: 'ABC12345' },
-      },
-    ]) {
-      const blocked = await invokeServerless(check.handler, {
-        method: 'POST',
-        url: check.url,
-        headers: { authorization: 'Bearer firebase_test_token_unverified' },
-        body: check.body,
-      });
-      assert.equal(blocked.status, 403);
-      assert.equal(blocked.json.error.code, 'EMAIL_NOT_VERIFIED');
-    }
+    const unverifiedClaim = await invokeServerless(rewardsHandler, {
+      method: 'POST',
+      url: '/api/rewards/daily-claim',
+      headers: { authorization: 'Bearer firebase_test_token_unverified' },
+      body: {},
+    });
+    assert.equal(unverifiedClaim.status, 200);
 
-    // 4. Verified user claims daily reward, checks notifications & mark-all-read, sends transfer, creates post
+    const unverifiedTransfer = await invokeServerless(usersHandler, {
+      method: 'POST',
+      url: '/api/users/me/transfers',
+      headers: { authorization: 'Bearer firebase_test_token_unverified' },
+      body: { recipient: s2.json.user.id, amount: 10, idempotencyKey: 'key-unverified-1' },
+    });
+    assert.equal(unverifiedTransfer.status, 200);
+    assert.equal(unverifiedTransfer.json.balance.milevBalance, 150);
+
+    const unverifiedReferral = await invokeServerless(referralsHandler, {
+      method: 'POST',
+      url: '/api/referrals/apply',
+      headers: { authorization: 'Bearer firebase_test_token_unverified' },
+      body: { referralCode: s1.json.summary.referralCode },
+    });
+    assert.equal(unverifiedReferral.status, 200);
+
+    const unverifiedPost = await invokeServerless(communityHandler, {
+      method: 'POST',
+      url: '/api/community/posts',
+      headers: { authorization: 'Bearer firebase_test_token_unverified' },
+      body: { content: 'Allowed without mandatory email verification' },
+    });
+    assert.equal(unverifiedPost.status, 201);
+
+    // 5. Verified user claims daily reward, transfers, checks notifications & mark-all-read
+    const s1BeforeRes = await invokeServerless(usersHandler, {
+      method: 'GET',
+      url: '/api/users/me/balance',
+      headers: { authorization: 'Bearer firebase_test_token_verified_1' },
+    });
+    assert.equal(s1BeforeRes.status, 200);
+    const s1BeforeBalance = Number(s1BeforeRes.json.balance.milevBalance);
+
     const claimRes = await invokeServerless(rewardsHandler, {
       method: 'POST',
       url: '/api/rewards/daily-claim',
@@ -469,10 +495,10 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
       method: 'POST',
       url: '/api/users/me/transfers',
       headers: { authorization: 'Bearer firebase_test_token_verified_1' },
-      body: { recipient: s2.json.user.id, amount: 25, idempotencyKey: 'tx-vercel-1' },
+      body: { recipient: 'pioneer2@example.com', amount: 25, idempotencyKey: 'tx-vercel-1' },
     });
     assert.equal(transferRes.status, 200);
-    assert.equal(transferRes.json.balance.milevBalance, 135); // 150 starter + 10 daily - 25 transfer
+    assert.equal(transferRes.json.balance.milevBalance, s1BeforeBalance + 10 - 25);
 
     const recipientBalanceRes = await invokeServerless(usersHandler, {
       method: 'GET',
@@ -480,15 +506,7 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
       headers: { authorization: 'Bearer firebase_test_token_verified_2' },
     });
     assert.equal(recipientBalanceRes.status, 200);
-    assert.equal(recipientBalanceRes.json.balance.milevBalance, 175); // 150 starter + 25 transfer
-
-    const postRes = await invokeServerless(communityHandler, {
-      method: 'POST',
-      url: '/api/community/posts',
-      headers: { authorization: 'Bearer firebase_test_token_verified_1' },
-      body: { content: 'MILEV PWA + Vercel Serverless live check!' },
-    });
-    assert.equal(postRes.status, 201);
+    assert.equal(recipientBalanceRes.json.balance.milevBalance, 185);
 
     const notifList = await invokeServerless(notificationsHandler, {
       method: 'GET',
@@ -506,7 +524,7 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
     assert.equal(notifReadAll.status, 200);
     assert.equal(notifReadAll.json.ok, true);
 
-    // 5. Non-admin is strictly rejected from /api/admin/*
+    // 6. Non-admin & DB-only admin without Custom Claim strictly rejected
     const nonAdminRes = await invokeServerless(adminHandler, {
       method: 'GET',
       url: '/api/admin/config',
@@ -514,7 +532,6 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
     });
     assert.equal(nonAdminRes.status, 403);
 
-    // Promote admin user in Firestore, keep DB-only admin without custom claim blocked, verify custom-claim admin allowed
     const adminSynced = await repo.upsertFirebaseUser({
       firebaseUid: 'fb_uid_admin',
       email: 'admin@milev.app',
@@ -524,8 +541,8 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
       signInProvider: 'google.com',
     });
     await repo.updateUserRole(adminSynced.user.id, adminSynced.user.id, 'admin');
-    // Temporarily give DB-level role = admin without custom claim on firebase_test_token_verified_1 to ensure custom claim check rejects it
     await repo.updateUserRole(adminSynced.user.id, s1.json.user.id, 'admin');
+
     const missingClaimRes = await invokeServerless(adminHandler, {
       method: 'GET',
       url: '/api/admin/config',
@@ -534,7 +551,6 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
     assert.equal(missingClaimRes.status, 403);
     assert.equal(missingClaimRes.json.error.code, 'ADMIN_CLAIM_REQUIRED');
 
-    // Sync real admin role via handler on s2 -> triggers custom claim sync callback
     const promoteRes = await invokeServerless(adminHandler, {
       method: 'PATCH',
       url: `/api/admin/users/${s2.json.user.id}/role`,
@@ -549,185 +565,14 @@ test('Vercel Serverless API enforces Firebase Auth verification, email gating, R
   }
 });
 
-test('Strict non-auto-linking + atomic legacy Telegram recovery migration preserves balance & prevents replay or active-account hijack', async () => {
-  const BOT_TOKEN = '123456:LEGACY_TEST_TOKEN';
-  const tokens: Record<string, VerifiedFirebaseToken> = {
-    'firebase_test_token_fresh_user': {
-      uid: 'fb_uid_fresh',
-      email: 'legacy_owner@example.com',
-      emailVerified: true,
-      name: 'Legacy Owner',
-      picture: null,
-      signInProvider: 'google.com',
-      customClaims: {},
-    },
-    'firebase_test_token_replay_usr': {
-      uid: 'fb_uid_replay',
-      email: 'attacker@example.com',
-      emailVerified: true,
-      name: 'Attacker',
-      picture: null,
-      signInProvider: 'password',
-      customClaims: {},
-    },
-    'firebase_test_token_admin_role': {
-      uid: 'fb_uid_admin',
-      email: 'admin@milev.app',
-      emailVerified: true,
-      name: 'MILEV Admin',
-      picture: null,
-      signInProvider: 'google.com',
-      customClaims: { admin: true, role: 'admin' },
-    },
-  };
-
-  const { runtime, repo } = buildTestRuntime(tokens, BOT_TOKEN);
-  setServerlessTestRuntimeOverride(runtime);
-
-  try {
-    // 1. Seed a legacy Telegram account and earn +10 daily bonus (150 -> 160 MILEV)
-    const legacy = await repo.upsertTelegramUser({
-      telegramUserId: 777000111,
-      username: 'legacy_pioneer',
-      firstName: 'Legacy',
-      lastName: 'Pioneer',
-      languageCode: 'ar',
-      isPremium: true,
-    });
-    await repo.claimDailyBonus(legacy.user.id);
-
-    // 2. Sign in with Firebase -> MUST NOT auto-link legacy account
-    const freshSession = await invokeServerless(authHandler, {
-      method: 'POST',
-      url: '/api/auth/session',
-      headers: { authorization: 'Bearer firebase_test_token_fresh_user' },
-    });
-    assert.equal(freshSession.status, 200);
-    assert.notEqual(freshSession.json.user.id, legacy.user.id);
-    assert.equal(freshSession.json.summary.milevBalance, 150);
-    assert.equal(freshSession.json.user.telegramUserId, null);
-
-    // 3. Seed admin and issue a one-time recovery code for the legacy Telegram account
-    const adminSynced = await repo.upsertFirebaseUser({
-      firebaseUid: 'fb_uid_admin',
-      email: 'admin@milev.app',
-      emailVerified: true,
-      displayName: 'MILEV Admin',
-      photoUrl: null,
-      signInProvider: 'google.com',
-    });
-    await repo.updateUserRole(adminSynced.user.id, adminSynced.user.id, 'admin');
-
-    const codeRes = await invokeServerless(adminHandler, {
-      method: 'POST',
-      url: '/api/admin/legacy-recovery-codes',
-      headers: { authorization: 'Bearer firebase_test_token_admin_role' },
-      body: { targetUserIdOrTelegramId: '777000111' },
-    });
-    assert.equal(codeRes.status, 201);
-    assert.ok(codeRes.json.code);
-
-    // 4. Verified starter Firebase user links legacy account atomically with recoveryCode
-    const linkRes = await invokeServerless(authHandler, {
-      method: 'POST',
-      url: '/api/auth/link-legacy',
-      headers: { authorization: 'Bearer firebase_test_token_fresh_user' },
-      body: { recoveryCode: codeRes.json.code },
-    });
-    assert.equal(linkRes.status, 200);
-    assert.equal(linkRes.json.linked, true);
-    assert.equal(linkRes.json.user.id, legacy.user.id);
-    assert.equal(linkRes.json.user.telegramUserId, 777000111);
-    assert.equal(linkRes.json.milevBalance, 160);
-
-    // 5. Replaying the same recovery code from another Firebase user MUST fail cleanly (409)
-    await invokeServerless(authHandler, {
-      method: 'POST',
-      url: '/api/auth/session',
-      headers: { authorization: 'Bearer firebase_test_token_replay_usr' },
-    });
-    const replayRes = await invokeServerless(authHandler, {
-      method: 'POST',
-      url: '/api/auth/link-legacy',
-      headers: { authorization: 'Bearer firebase_test_token_replay_usr' },
-      body: { recoveryCode: codeRes.json.code },
-    });
-    assert.equal(replayRes.status, 409);
-
-    // 6. Conflicting non-starter Firebase user cannot hijack another legacy Telegram initData account (409)
-    const legacy2 = await repo.upsertTelegramUser({
-      telegramUserId: 888000222,
-      username: 'second_legacy',
-      firstName: 'Second',
-      lastName: null,
-      languageCode: 'fr',
-      isPremium: false,
-    });
-    await repo.claimDailyBonus(legacy2.user.id);
-    // Give firebase_test_token_replay_usr non-starter activity so it's no longer disposable
-    await invokeServerless(rewardsHandler, {
-      method: 'POST',
-      url: '/api/rewards/daily-claim',
-      headers: { authorization: 'Bearer firebase_test_token_replay_usr' },
-      body: {},
-    });
-
-    const signedInitData = signTelegramInitDataForTest(
-      {
-        auth_date: String(Math.floor(Date.now() / 1000)),
-        user: JSON.stringify({
-          id: 888000222,
-          username: 'second_legacy',
-          first_name: 'Second',
-          language_code: 'fr',
-        }),
-      },
-      BOT_TOKEN
-    );
-    const conflictRes = await invokeServerless(authHandler, {
-      method: 'POST',
-      url: '/api/auth/link-legacy',
-      headers: { authorization: 'Bearer firebase_test_token_replay_usr' },
-      body: { telegramInitData: signedInitData },
-    });
-    assert.equal(conflictRes.status, 409);
-  } finally {
-    setServerlessTestRuntimeOverride(null);
-  }
-});
-
-test('Frontend auth helpers map errors safely, format non-Telegram handles, and block email_unverified sessions', async () => {
-  const unverifiedSync = await resolveFirebaseSessionSync(
-    {
-      syncFirebaseSession: async () => {
-        throw new Error('Should not be called when emailVerified is false');
-      },
-    },
-    { emailVerified: false, providerId: 'password' },
-    {
-      isInsideTelegram: false,
-      isServerVerified: false,
-      verificationMode: 'development_fallback',
-      rawInitDataPresent: false,
-      displayUser: {
-        displayName: 'Test User',
-        handle: '@test',
-        isPremiumDemo: false,
-        sourceLabelKey: 'firebaseEmailSource',
-      },
-    }
-  );
-  assert.equal(unverifiedSync.status, 'email_unverified');
-
+test('Frontend auth helpers format Firebase handles cleanly and allow direct session sync when emailVerified is false', async () => {
   const sampleUser = {
     id: 'u1',
     firebaseUid: 'fb1',
-    telegramUserId: null,
     email: 'adem.benmaza@example.com',
-    emailVerified: true,
-    authProvider: 'google.com',
+    emailVerified: false,
+    authProvider: 'password',
     photoUrl: null,
-    legacyLinkedAt: null,
     username: null,
     firstName: 'Adem',
     lastName: null,
@@ -738,8 +583,41 @@ test('Frontend auth helpers map errors safely, format non-Telegram handles, and 
     lastLoginAt: '2026-12-08T00:00:00.000Z',
   };
 
-  assert.equal(formatUserHandle(sampleUser), 'adem.benmaza@example.com');
-  assert.equal(resolveSourceLabelKey(sampleUser, 'firebase'), 'firebaseGoogleSource');
+  let syncCalled = false;
+  const unverifiedSync = await resolveFirebaseSessionSync(
+    {
+      syncFirebaseSession: async () => {
+        syncCalled = true;
+        return {
+          verificationMode: 'server_verified',
+          authMethod: 'firebase',
+          emailVerified: false,
+          user: sampleUser,
+          preferences: {
+            theme: 'auto',
+            language: 'en',
+            notificationsEnabled: true,
+            soundEnabled: true,
+            batterySaver: false,
+            hideBalances: false,
+          },
+        };
+      },
+    },
+    { emailVerified: false, providerId: 'password' },
+    createDefaultAuthSessionState()
+  );
+  assert.equal(syncCalled, true);
+  assert.equal(unverifiedSync.status, 'authenticated');
+  assert.equal(unverifiedSync.authSession.displayUser.emailVerified, false);
+
+  const googleUser = {
+    ...sampleUser,
+    emailVerified: true,
+    authProvider: 'google.com',
+  };
+  assert.equal(formatUserHandle(googleUser), 'adem.benmaza@example.com');
+  assert.equal(resolveSourceLabelKey(googleUser), 'firebaseGoogleSource');
   assert.match(mapFirebaseAuthError({ code: 'auth/wrong-password' }, 'en'), /Incorrect/i);
   assert.match(mapFirebaseAuthError({ code: 'auth/email-already-in-use' }, 'ar'), /مسجل/);
 });

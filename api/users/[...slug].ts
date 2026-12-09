@@ -2,11 +2,7 @@ import { z } from 'zod';
 import { toPublicUser } from '../../backend/src/modules/auth/auth.routes.js';
 import { updatePreferencesSchema } from '../../backend/src/modules/preferences/preferences.routes.js';
 import { MethodNotAllowedError, NotFoundError } from '../../backend/src/utils/errors.js';
-import {
-  assertCookieCsrfIfApplicable,
-  assertVerifiedEmail,
-  authenticateServerlessRequest,
-} from '../_lib/auth.js';
+import { authenticateServerlessRequest } from '../_lib/auth.js';
 import { getServerlessRuntime } from '../_lib/firebase.js';
 import {
   applyCorsAndPreflight,
@@ -89,7 +85,6 @@ export default async function handler(
       }
 
       const auth = await authenticateServerlessRequest(req, runtime);
-      assertCookieCsrfIfApplicable(req, auth, runtime.config.sessionSecret);
       const patch = await readJsonBody(req, updatePreferencesSchema);
       const updated = await runtime.repo.updatePreferences(auth.user.id, patch);
 
@@ -129,9 +124,6 @@ export default async function handler(
       }
 
       const auth = await authenticateServerlessRequest(req, runtime);
-      assertVerifiedEmail(auth);
-      assertCookieCsrfIfApplicable(req, auth, runtime.config.sessionSecret);
-
       if (!runtime.repo.transferMilev) {
         throw new NotFoundError('FEATURE_UNAVAILABLE', 'Transfers are not enabled on this store.');
       }

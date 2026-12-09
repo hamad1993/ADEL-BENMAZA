@@ -16,14 +16,8 @@ const transferBodySchema = z
 export function createUsersRouter(deps: {
   repo: MilevRepository;
   requireAuth: RequestHandler;
-  requireVerifiedEmail?: RequestHandler;
-  requireCsrf?: RequestHandler;
 }): Router {
   const router = Router();
-  const csrfMiddleware: RequestHandler =
-    deps.requireCsrf ?? ((_req, _res, next) => next());
-  const verifiedEmailMiddleware: RequestHandler =
-    deps.requireVerifiedEmail ?? ((_req, _res, next) => next());
 
   router.get('/me', deps.requireAuth, async (req, res, next) => {
     try {
@@ -75,8 +69,6 @@ export function createUsersRouter(deps: {
   router.post(
     '/me/transfers',
     deps.requireAuth,
-    verifiedEmailMiddleware,
-    csrfMiddleware,
     validateBody(transferBodySchema),
     async (req, res, next) => {
       try {
@@ -101,4 +93,3 @@ export function createUsersRouter(deps: {
 
   return router;
 }
-

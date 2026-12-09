@@ -7,18 +7,22 @@ import {
   apiClient,
   ApiClientError,
   setIdTokenProvider,
-  setMemoryCsrfToken,
   type BackendActivityItem,
   type BackendAuthResponse,
   type BackendCommunityPost,
 } from '../services/apiClient';
 import {
-  buildVerifiedTelegramAuth,
+  buildVerifiedAuthSession,
+  createDefaultAuthSessionState,
   resolveDevDemoTransition,
   resolveFirebaseSessionSync,
   resolveInitialSessionRestore,
-  resolveTelegramSignIn,
 } from '../services/authState';
+import {
+  getSystemColorScheme,
+  playInteractionSound,
+  triggerHaptic,
+} from '../services/deviceFeedback';
 import {
   getCurrentFirebaseIdToken,
   mapFirebaseAuthError,
@@ -42,21 +46,12 @@ import {
   INITIAL_TASKS,
   INITIAL_TRANSACTIONS,
 } from '../services/mockData';
-import {
-  applyTelegramChromeColors,
-  getTelegramAuthContext,
-  getTelegramColorScheme,
-  getTelegramWebApp,
-  initTelegramWebApp,
-  playInteractionSound,
-  syncTelegramViewportVars,
-  triggerHaptic,
-} from '../services/telegram';
 import type {
   Achievement,
   AppNotification,
   AppRoute,
   AppSettings,
+  AuthSessionState,
   BackendAuthStatus,
   CommunityGroup,
   CommunityPost,
@@ -65,7 +60,6 @@ import type {
   NavigateOptions,
   ResolvedTheme,
   RewardTask,
-  TelegramAuthState,
   ThemePreference,
   WalletAsset,
   WalletTransaction,
@@ -156,7 +150,7 @@ interface AppContextValue {
   toggleSetting: (key: 'notificationsEnabled' | 'soundEnabled' | 'batterySaver' | 'hideBalances') => void;
   resetDemoState: () => void;
 
-  telegramAuth: TelegramAuthState;
+  authSession: AuthSessionState;
   firebaseUser: FirebaseUser | null;
   telegramChannelUrl: string | null;
   backendAuthStatus: BackendAuthStatus;
@@ -172,12 +166,7 @@ interface AppContextValue {
   resendVerificationEmail: () => Promise<void>;
   refreshEmailVerification: () => Promise<boolean>;
   sendPasswordReset: (email: string) => Promise<void>;
-  linkLegacyAccount: (payload: {
-    recoveryCode?: string;
-    telegramInitData?: string;
-  }) => Promise<{ linked: boolean; alreadyLinked: boolean; milevBalance: number }>;
 
-  authenticateWithTelegram: () => Promise<void>;
   retryBackendAuth: () => Promise<void>;
   enterDevDemoMode: () => void;
   exitDevDemoMode: () => void;
@@ -223,8 +212,10 @@ const AppContext = createContext<AppContextValue | null>(null);
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [settings, setSettings] = useState<AppSettings>(loadInitialSettings);
   const [routeStack, setRouteStack] = useState<AppRoute[]>(['home']);
-  const [systemScheme, setSystemScheme] = useState<ResolvedTheme>(() => getTelegramColorScheme());
-  const [telegramAuth, setTelegramAuth] = useState<TelegramAuthState>(() => getTelegramAuthContext());
+  const [systemScheme, setSystemScheme] = useState<ResolvedTheme>(() => getSystemColorScheme());
+  const [authSession, setAuthSession] = useState<AuthSessionState>(() =>
+    createDefaultAuthSessionState()
+  );
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [backendAuthStatus, setBackendAuthStatus] = useState<BackendAuthStatus>('loading');
   const [backendError, setBackendError] = useState<string | null>(null);
@@ -295,10 +286,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const applyAuthenticatedState = useCallback(
     async (auth: BackendAuthResponse) => {
-      setMemoryCsrfToken(auth.csrfToken);
-      setTelegramAuth(
-        buildVerifiedTelegramAuth(auth, Boolean(getTelegramWebApp()?.initData))
-      );
+      setAuthSession(buildVerifiedAuthSession(auth));
 
       setSettings({
         theme: auth.preferences.theme,
@@ -378,22 +366,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           emailVerified: user.emailVerified,
           providerId: user.providerData[0]?.providerId ?? null,
         },
-        getTelegramAuthContext()
+        createDefaultAuthSessionState()
       );
-
-      if (syncResult.status === 'email_unverified') {
-        setMemoryCsrfToken(null);
-        setBackendAuthStatus('email_unverified');
-        setBackendError(null);
-        return;
-      }
 
       if (syncResult.status === 'authenticated' && syncResult.auth) {
         try {
           await applyAuthenticatedState(syncResult.auth);
           return;
         } catch (loadErr) {
-          setMemoryCsrfToken(null);
           setBackendAuthStatus('error');
           setBackendError(
             loadErr instanceof Error ? loadErr.message : 'Failed to load user workspace.'
@@ -402,21 +382,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      setMemoryCsrfToken(null);
-      setTelegramAuth(syncResult.telegramAuth);
+      setAuthSession(syncResult.authSession);
       setBackendAuthStatus(syncResult.status);
       setBackendError(syncResult.error);
     },
     [applyAuthenticatedState]
   );
 
-  const hydrateLegacyOrUnauthenticated = useCallback(async () => {
+  const hydrateUnauthenticatedOrBearerSession = useCallback(async () => {
     setBackendAuthStatus('loading');
     setBackendError(null);
 
     const restored = await resolveInitialSessionRestore(
       { getAuthMe: apiClient.getAuthMe },
-      getTelegramAuthContext()
+      createDefaultAuthSessionState()
     );
 
     if (restored.status === 'authenticated' && restored.auth) {
@@ -432,8 +411,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    setMemoryCsrfToken(null);
-    setTelegramAuth(restored.telegramAuth);
+    setAuthSession(restored.authSession);
     setBackendAuthStatus(restored.status);
     setBackendError(restored.error);
   }, [applyAuthenticatedState]);
@@ -443,8 +421,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await syncSignedInFirebaseUser(firebaseUser);
       return;
     }
-    await hydrateLegacyOrUnauthenticated();
-  }, [firebaseUser, syncSignedInFirebaseUser, hydrateLegacyOrUnauthenticated]);
+    await hydrateUnauthenticatedOrBearerSession();
+  }, [firebaseUser, syncSignedInFirebaseUser, hydrateUnauthenticatedOrBearerSession]);
 
   const signInWithGoogle = useCallback(async () => {
     setBackendError(null);
@@ -507,11 +485,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const refreshed = await refreshCurrentFirebaseUser();
     if (!refreshed) return false;
     setFirebaseUser(refreshed);
-    if (refreshed.emailVerified) {
-      await syncSignedInFirebaseUser(refreshed);
-      return true;
-    }
-    return false;
+    await syncSignedInFirebaseUser(refreshed);
+    return refreshed.emailVerified;
   }, [syncSignedInFirebaseUser]);
 
   const sendPasswordReset = useCallback(async (email: string) => {
@@ -523,88 +498,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  const linkLegacyAccount = useCallback(
-    async (payload: { recoveryCode?: string; telegramInitData?: string }) => {
-      const result = await apiClient.linkLegacyAccount(payload);
-      updateAuthoritativeMilevBalance(result.milevBalance);
-      const [activityRes, rewardsRes] = await Promise.all([
-        apiClient.getActivity().catch(() => null),
-        apiClient.getRewardsProgress().catch(() => null),
-      ]);
-      if (activityRes?.items) {
-        setTransactions(activityRes.items.map(mapActivityItem));
-      }
-      if (rewardsRes?.progress) {
-        setXp(rewardsRes.progress.xp);
-        setDailyClaimed(rewardsRes.progress.dailyClaimed);
-      }
-      setTelegramAuth((prev) => ({
-        ...prev,
-        displayUser: {
-          ...prev.displayUser,
-          telegramLinked: Boolean(result.user.telegramUserId),
-          legacyLinkedAt: result.user.legacyLinkedAt,
-        },
-      }));
-      return {
-        linked: result.linked,
-        alreadyLinked: result.alreadyLinked,
-        milevBalance: result.milevBalance,
-      };
-    },
-    [updateAuthoritativeMilevBalance]
-  );
-
-  const authenticateWithTelegram = useCallback(async () => {
-    const wa = getTelegramWebApp();
-    const rawInitData = wa?.initData?.trim() || '';
-
-    setBackendAuthStatus('loading');
-    setBackendError(null);
-
-    const signInResult = await resolveTelegramSignIn(
-      { authTelegram: apiClient.authTelegram },
-      rawInitData,
-      getTelegramAuthContext()
-    );
-
-    if (signInResult.status === 'authenticated' && signInResult.auth) {
-      try {
-        await applyAuthenticatedState(signInResult.auth);
-        setRouteStack(['home']);
-        if (typeof window !== 'undefined') {
-          window.history.replaceState({ milevStack: ['home'] }, '');
-        }
-        return;
-      } catch (loadErr) {
-        setMemoryCsrfToken(null);
-        setBackendAuthStatus('error');
-        setBackendError(
-          loadErr instanceof Error ? loadErr.message : 'Failed to load user workspace.'
-        );
-        return;
-      }
-    }
-
-    setMemoryCsrfToken(null);
-    setTelegramAuth(signInResult.telegramAuth);
-    setBackendAuthStatus(signInResult.status);
-    setBackendError(signInResult.error);
-  }, [applyAuthenticatedState]);
-
   const enterDevDemoMode = useCallback(() => {
-    const transition = resolveDevDemoTransition(import.meta.env.DEV, getTelegramAuthContext());
+    const transition = resolveDevDemoTransition(
+      import.meta.env.DEV,
+      createDefaultAuthSessionState()
+    );
     if (!transition.allowed) return;
-    setMemoryCsrfToken(null);
-    setTelegramAuth(transition.telegramAuth);
+    setAuthSession(transition.authSession);
     setBackendError(null);
     setBackendAuthStatus(transition.status);
     setRouteStack(['home']);
   }, []);
 
   const exitDevDemoMode = useCallback(() => {
-    setMemoryCsrfToken(null);
-    setTelegramAuth(getTelegramAuthContext());
+    setAuthSession(createDefaultAuthSessionState());
     setBackendError(null);
     setBackendAuthStatus('unauthenticated');
     setRouteStack(['home']);
@@ -627,7 +534,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (fbUser) {
         void syncSignedInFirebaseUser(fbUser);
       } else if (backendAuthStatusRef.current !== 'dev_demo_fallback') {
-        void hydrateLegacyOrUnauthenticated();
+        void hydrateUnauthenticatedOrBearerSession();
       }
     });
 
@@ -636,33 +543,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubscribe();
       setIdTokenProvider(null);
     };
-  }, [syncSignedInFirebaseUser, hydrateLegacyOrUnauthenticated]);
+  }, [syncSignedInFirebaseUser, hydrateUnauthenticatedOrBearerSession]);
 
-  // Initialize Telegram SDK display helpers (viewport/theme chrome only when inside Telegram)
+  // Listen to OS/browser dark mode preference changes when theme is set to Auto
   useEffect(() => {
-    initTelegramWebApp();
-
-    const wa = getTelegramWebApp();
-    const handleViewport = () => syncTelegramViewportVars();
-    const handleTheme = () => setSystemScheme(getTelegramColorScheme());
-
-    wa?.onEvent?.('viewportChanged', handleViewport);
-    wa?.onEvent?.('themeChanged', handleTheme);
-    window.addEventListener('resize', handleViewport);
-
-    const mediaQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     const handleMedia = () => {
-      if (!wa?.colorScheme) {
-        setSystemScheme(mediaQuery.matches ? 'dark' : 'light');
-      }
+      setSystemScheme(mediaQuery.matches ? 'dark' : 'light');
     };
-    mediaQuery?.addEventListener?.('change', handleMedia);
-
+    mediaQuery.addEventListener?.('change', handleMedia);
     return () => {
-      wa?.offEvent?.('viewportChanged', handleViewport);
-      wa?.offEvent?.('themeChanged', handleTheme);
-      window.removeEventListener('resize', handleViewport);
-      mediaQuery?.removeEventListener?.('change', handleMedia);
+      mediaQuery.removeEventListener?.('change', handleMedia);
     };
   }, []);
 
@@ -714,8 +606,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (metaTheme) {
       metaTheme.setAttribute('content', resolvedTheme === 'dark' ? '#060D1E' : '#F4F7FC');
     }
-
-    applyTelegramChromeColors(resolvedTheme);
   }, [settings, resolvedTheme, direction]);
 
   const navigate = useCallback(
@@ -771,29 +661,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, [settings.soundEnabled]);
 
-  // Sync Telegram BackButton visibility with authenticated sub-routes only
-  useEffect(() => {
-    const wa = getTelegramWebApp();
-    if (!wa?.BackButton) return;
-    const isWorkspaceVisible =
-      backendAuthStatus === 'authenticated' || backendAuthStatus === 'dev_demo_fallback';
-    if (isWorkspaceVisible && isSubRoute) {
-      wa.BackButton.show();
-      wa.BackButton.onClick(goBack);
-      return () => {
-        wa.BackButton?.offClick(goBack);
-      };
-    } else {
-      wa.BackButton.hide();
-    }
-  }, [backendAuthStatus, isSubRoute, goBack]);
-
   const handleApiError = useCallback(
     (err: unknown) => {
       if (err instanceof ApiClientError && err.status === 401) {
         const expiredMsg = dictionaries[settings.language].auth.sessionExpired;
-        setMemoryCsrfToken(null);
-        setTelegramAuth(getTelegramAuthContext());
+        setAuthSession(createDefaultAuthSessionState());
         setBackendAuthStatus('unauthenticated');
         setBackendError(expiredMsg);
         setRouteStack(['home']);
@@ -864,8 +736,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // Non-fatal Firebase signOut error
     }
     setFirebaseUser(null);
-    setMemoryCsrfToken(null);
-    setTelegramAuth(getTelegramAuthContext());
+    setAuthSession(createDefaultAuthSessionState());
     setBackendError(null);
     setBackendAuthStatus('unauthenticated');
     setRouteStack(['home']);
@@ -1237,8 +1108,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   ...p.comments,
                   {
                     id: `c-${Date.now()}`,
-                    authorName: telegramAuth.displayUser.displayName,
-                    authorHandle: telegramAuth.displayUser.handle,
+                    authorName: authSession.displayUser.displayName,
+                    authorHandle: authSession.displayUser.handle,
                     text: trimmed,
                     timestampKey: 'justNow',
                   },
@@ -1248,7 +1119,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         )
       );
     },
-    [backendAuthStatus, telegramAuth.displayUser, settings.soundEnabled, handleApiError]
+    [backendAuthStatus, authSession.displayUser, settings.soundEnabled, handleApiError]
   );
 
   const createCommunityPost = useCallback(
@@ -1270,8 +1141,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const newPost: CommunityPost = {
         id: `post-${Date.now()}`,
-        authorName: telegramAuth.displayUser.displayName,
-        authorHandle: telegramAuth.displayUser.handle,
+        authorName: authSession.displayUser.displayName,
+        authorHandle: authSession.displayUser.handle,
         authorVerified: false,
         authorRoleKey: 'pioneerMember',
         timestampKey: 'justNow',
@@ -1285,7 +1156,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       triggerHaptic('success');
       if (settings.soundEnabled) playInteractionSound('success');
     },
-    [backendAuthStatus, telegramAuth.displayUser, settings.soundEnabled, handleApiError]
+    [backendAuthStatus, authSession.displayUser, settings.soundEnabled, handleApiError]
   );
 
   const toggleJoinGroup = useCallback(
@@ -1326,7 +1197,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLanguage,
     toggleSetting,
     resetDemoState,
-    telegramAuth,
+    authSession,
     firebaseUser,
     telegramChannelUrl,
     backendAuthStatus,
@@ -1337,8 +1208,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     resendVerificationEmail,
     refreshEmailVerification,
     sendPasswordReset,
-    linkLegacyAccount,
-    authenticateWithTelegram,
     retryBackendAuth,
     enterDevDemoMode,
     exitDevDemoMode,

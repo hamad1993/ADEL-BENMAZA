@@ -10,7 +10,6 @@ const ALLOWED_TASKS = {
 const taskIdSchema = z.string().trim().min(1).max(32);
 export function createRewardsRouter(deps) {
     const router = Router();
-    const verifiedEmailMiddleware = deps.requireVerifiedEmail ?? ((_req, _res, next) => next());
     router.get('/progress', deps.requireAuth, async (req, res, next) => {
         try {
             const userId = req.auth.user.id;
@@ -21,7 +20,7 @@ export function createRewardsRouter(deps) {
             next(err);
         }
     });
-    router.post('/daily-claim', deps.requireAuth, verifiedEmailMiddleware, deps.requireCsrf, async (req, res, next) => {
+    router.post('/daily-claim', deps.requireAuth, async (req, res, next) => {
         try {
             const userId = req.auth.user.id;
             const result = await deps.repo.claimDailyBonus(userId);
@@ -31,7 +30,7 @@ export function createRewardsRouter(deps) {
             next(err);
         }
     });
-    router.post('/tasks/:taskId/complete', deps.requireAuth, verifiedEmailMiddleware, deps.requireCsrf, async (req, res, next) => {
+    router.post('/tasks/:taskId/complete', deps.requireAuth, async (req, res, next) => {
         try {
             const parsedId = taskIdSchema.safeParse(req.params.taskId);
             if (!parsedId.success) {

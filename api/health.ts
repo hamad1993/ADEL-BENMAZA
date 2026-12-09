@@ -34,17 +34,11 @@ export default async function handler(
             provider: 'firebase-cloud-firestore',
             projectId: runtime.config.firebaseProjectId,
           }
-        : runtime.repo.kind === 'postgres'
-          ? {
-              connected: dbOk,
-              type: 'postgresql',
-              provider: 'neon-compatible-pg',
-            }
-          : {
-              connected: dbOk,
-              type: 'memory-dev-fallback',
-              provider: 'in-memory',
-            };
+        : {
+            connected: dbOk,
+            type: 'memory-dev-fallback',
+            provider: 'in-memory',
+          };
 
     sendJson(res, dbOk ? 200 : 503, {
       status: dbOk ? 'ok' : 'degraded',
@@ -52,7 +46,6 @@ export default async function handler(
       storage: runtime.repo.kind,
       database: dbMeta,
       authMode: 'firebase-auth',
-      telegramConfigured: Boolean(runtime.config.telegramBotToken),
     });
   } catch (err) {
     sendError(req, res, err);

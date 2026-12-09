@@ -70,7 +70,7 @@ const RootGate: React.FC = () => {
 
   if (backendAuthStatus === 'loading') {
     return (
-      <div className="min-h-[var(--tg-viewport-height)] bg-[#F4F7FC] dark:bg-[#060D1E] text-[#0B132B] dark:text-slate-50 flex flex-col items-center justify-center p-6 text-center gap-4">
+      <div className="min-h-[var(--app-viewport-height)] bg-[#F4F7FC] dark:bg-[#060D1E] text-[#0B132B] dark:text-slate-50 flex flex-col items-center justify-center p-6 text-center gap-4">
         <MilevLogo size="lg" />
         <div className="space-y-1">
           <div className="text-lg font-bold tracking-tight">{t.brand.name}</div>
@@ -85,7 +85,7 @@ const RootGate: React.FC = () => {
 
   if (!isOnline && (backendAuthStatus === 'unauthenticated' || backendAuthStatus === 'error')) {
     return (
-      <div className="min-h-[var(--tg-viewport-height)] bg-[#F4F7FC] dark:bg-[#060D1E] text-[#0B132B] dark:text-slate-50 flex flex-col items-center justify-center p-6 text-center gap-4">
+      <div className="min-h-[var(--app-viewport-height)] bg-[#F4F7FC] dark:bg-[#060D1E] text-[#0B132B] dark:text-slate-50 flex flex-col items-center justify-center p-6 text-center gap-4">
         <div className="w-14 h-14 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center">
           <WifiOff className="w-7 h-7" />
         </div>
@@ -107,11 +107,7 @@ const RootGate: React.FC = () => {
     );
   }
 
-  if (
-    backendAuthStatus === 'email_unverified' ||
-    backendAuthStatus === 'unauthenticated' ||
-    backendAuthStatus === 'error'
-  ) {
+  if (backendAuthStatus === 'unauthenticated' || backendAuthStatus === 'error') {
     return <WelcomeAuthScreen />;
   }
 

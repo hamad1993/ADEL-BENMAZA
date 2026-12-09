@@ -11,11 +11,8 @@ import {
   Layers,
   Loader2,
   Lock,
-  LogOut,
-  Mail,
   Monitor,
   Moon,
-  RefreshCw,
   Send,
   ShieldCheck,
   Sun,
@@ -54,17 +51,13 @@ export const WelcomeAuthScreen: React.FC = () => {
     settings,
     setTheme,
     setLanguage,
-    firebaseUser,
     telegramChannelUrl,
     backendAuthStatus,
     backendError,
     signInWithGoogle,
     signInWithEmail,
     registerWithEmail,
-    resendVerificationEmail,
-    refreshEmailVerification,
     sendPasswordReset,
-    logoutSession,
     enterDevDemoMode,
   } = useApp();
   const { t, isRtl } = useTranslation();
@@ -77,7 +70,6 @@ export const WelcomeAuthScreen: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
-  const [verificationResent, setVerificationResent] = useState(false);
   const [resetSent, setResetSent] = useState(false);
   const [heroImgError, setHeroImgError] = useState(false);
 
@@ -143,48 +135,8 @@ export const WelcomeAuthScreen: React.FC = () => {
     }
   };
 
-  const handleResendVerification = async () => {
-    if (isBusy) return;
-    setLocalError(null);
-    setVerificationResent(false);
-    setIsSubmitting(true);
-    try {
-      await resendVerificationEmail();
-      setVerificationResent(true);
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : t.auth.authErrorTitle);
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleRefreshVerification = async () => {
-    if (isBusy) return;
-    setLocalError(null);
-    setIsSubmitting(true);
-    try {
-      await refreshEmailVerification();
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : t.auth.authErrorTitle);
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleSignOut = async () => {
-    if (isBusy) return;
-    setLocalError(null);
-    setVerificationResent(false);
-    setIsSubmitting(true);
-    try {
-      await logoutSession();
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
   return (
-    <div className="min-h-[var(--tg-viewport-height)] bg-[#F4F7FC] dark:bg-[#060D1E] text-[#0B132B] dark:text-slate-50 flex flex-col pt-safe pb-safe transition-colors duration-200">
+    <div className="min-h-[var(--app-viewport-height)] bg-[#F4F7FC] dark:bg-[#060D1E] text-[#0B132B] dark:text-slate-50 flex flex-col pt-safe pb-safe transition-colors duration-200">
       {/* Top Utility Bar: Brand wordmark + Theme + Language Controls */}
       <header className="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-2 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -355,69 +307,8 @@ export const WelcomeAuthScreen: React.FC = () => {
                 </div>
               )}
 
-              {/* State A: Email Verification Pending Gate */}
-              {backendAuthStatus === 'email_unverified' && firebaseUser ? (
-                <div className="space-y-4">
-                  <div className="w-11 h-11 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-                    <Mail className="w-5 h-5" />
-                  </div>
-                  <div className="space-y-1.5">
-                    <h2 className="text-lg font-bold tracking-tight">{t.auth.verifyEmailTitle}</h2>
-                    {firebaseUser.email && (
-                      <div dir="ltr" className="text-xs font-mono-num font-semibold text-blue-600 dark:text-blue-400">
-                        {firebaseUser.email}
-                      </div>
-                    )}
-                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                      {t.auth.verifyEmailDesc}
-                    </p>
-                  </div>
-
-                  {verificationResent && (
-                    <div className="rounded-2xl p-3 bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 flex items-center gap-2 text-xs font-medium">
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>{t.auth.verificationResent}</span>
-                    </div>
-                  )}
-
-                  <div className="space-y-2.5">
-                    <button
-                      type="button"
-                      onClick={() => void handleRefreshVerification()}
-                      disabled={isBusy}
-                      className="w-full min-h-[48px] px-4 rounded-2xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
-                    >
-                      {isBusy ? (
-                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                      ) : (
-                        <RefreshCw className="w-4 h-4 shrink-0" />
-                      )}
-                      <span>{t.auth.iveVerifiedRefresh}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleResendVerification()}
-                      disabled={isBusy}
-                      className="w-full min-h-[44px] px-4 rounded-2xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800/60 disabled:opacity-60 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-                    >
-                      <Mail className="w-4 h-4 shrink-0" />
-                      <span>{t.auth.resendVerification}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => void handleSignOut()}
-                      disabled={isBusy}
-                      className="w-full min-h-[44px] px-4 rounded-2xl text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-                    >
-                      <LogOut className="w-4 h-4 shrink-0" />
-                      <span>{t.common.signOut}</span>
-                    </button>
-                  </div>
-                </div>
-              ) : forgotMode ? (
-                /* State B: Password Reset Flow */
+              {/* State A: Password Reset Flow */}
+              {forgotMode ? (
                 <form onSubmit={handleForgotSubmit} className="space-y-4">
                   <div className="space-y-1.5">
                     <h2 className="text-lg font-bold tracking-tight">{t.auth.forgotPassword}</h2>

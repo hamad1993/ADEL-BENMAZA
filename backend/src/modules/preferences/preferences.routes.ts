@@ -20,7 +20,6 @@ export const updatePreferencesSchema = z
 export function createPreferencesRouter(deps: {
   repo: MilevRepository;
   requireAuth: RequestHandler;
-  requireCsrf: RequestHandler;
 }): Router {
   const router = Router();
 
@@ -49,7 +48,6 @@ export function createPreferencesRouter(deps: {
   router.patch(
     '/me/preferences',
     deps.requireAuth,
-    deps.requireCsrf,
     validateBody(updatePreferencesSchema),
     updateHandler
   );
@@ -57,11 +55,9 @@ export function createPreferencesRouter(deps: {
   router.patch(
     '/preferences',
     deps.requireAuth,
-    deps.requireCsrf,
     validateBody(updatePreferencesSchema),
     updateHandler
   );
 
   return router;
 }
-

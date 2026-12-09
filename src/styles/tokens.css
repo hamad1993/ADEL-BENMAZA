@@ -17,9 +17,9 @@
   --milev-purple: #7c3aed;
   --milev-orange: #ea580c;
 
-  --tg-viewport-height: 100dvh;
-  --tg-safe-top: env(safe-area-inset-top, 0px);
-  --tg-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --app-viewport-height: 100dvh;
+  --app-safe-top: env(safe-area-inset-top, 0px);
+  --app-safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .dark {

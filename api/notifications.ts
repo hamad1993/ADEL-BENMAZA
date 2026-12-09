@@ -1,5 +1,5 @@
 import { MethodNotAllowedError, NotFoundError } from '../backend/src/utils/errors.js';
-import { assertCookieCsrfIfApplicable, authenticateServerlessRequest } from './_lib/auth.js';
+import { authenticateServerlessRequest } from './_lib/auth.js';
 import { getServerlessRuntime } from './_lib/firebase.js';
 import {
   applyCorsAndPreflight,
@@ -47,7 +47,6 @@ export default async function handler(
       }
 
       const auth = await authenticateServerlessRequest(req, runtime);
-      assertCookieCsrfIfApplicable(req, auth, runtime.config.sessionSecret);
       const updatedCount = runtime.repo.markAllNotificationsRead
         ? await runtime.repo.markAllNotificationsRead(auth.user.id)
         : 0;

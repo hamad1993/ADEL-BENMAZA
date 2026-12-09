@@ -22,12 +22,6 @@ const updateUserRoleSchema = z
   })
   .strict();
 
-const issueRecoveryCodeSchema = z
-  .object({
-    targetUserIdOrTelegramId: z.string().trim().min(1).max(128),
-  })
-  .strict();
-
 const userIdParamSchema = z
   .string()
   .trim()
@@ -37,7 +31,6 @@ export function createAdminRouter(deps: {
   repo: MilevRepository;
   requireAuth: RequestHandler;
   requireAdmin: RequestHandler;
-  requireCsrf: RequestHandler;
   onRoleUpdated?: (firebaseUid: string, role: 'pioneer' | 'admin') => Promise<void>;
 }): Router {
   const router = Router();
@@ -58,7 +51,6 @@ export function createAdminRouter(deps: {
     '/config',
     deps.requireAuth,
     deps.requireAdmin,
-    deps.requireCsrf,
     validateBody(updateSystemConfigSchema),
     async (req, res, next) => {
       try {
@@ -81,7 +73,6 @@ export function createAdminRouter(deps: {
     '/users/:userId/role',
     deps.requireAuth,
     deps.requireAdmin,
-    deps.requireCsrf,
     validateBody(updateUserRoleSchema),
     async (req, res, next) => {
       try {
@@ -113,32 +104,6 @@ export function createAdminRouter(deps: {
     }
   );
 
-  router.post(
-    '/legacy-recovery-codes',
-    deps.requireAuth,
-    deps.requireAdmin,
-    deps.requireCsrf,
-    validateBody(issueRecoveryCodeSchema),
-    async (req, res, next) => {
-      try {
-        if (!deps.repo.issueLegacyRecoveryCode) {
-          throw new NotFoundError(
-            'FEATURE_UNAVAILABLE',
-            'Legacy recovery code issuance is not supported on this store.'
-          );
-        }
-        const { targetUserIdOrTelegramId } = req.body as z.infer<typeof issueRecoveryCodeSchema>;
-        const issued = await deps.repo.issueLegacyRecoveryCode(
-          req.auth!.user.id,
-          targetUserIdOrTelegramId
-        );
-        res.status(201).json(issued);
-      } catch (err) {
-        next(err);
-      }
-    }
-  );
-
   router.get('/audit-logs', deps.requireAuth, deps.requireAdmin, async (_req, res, next) => {
     try {
       const items = deps.repo.listAuditLogs ? await deps.repo.listAuditLogs(50) : [];
@@ -150,4 +115,3 @@ export function createAdminRouter(deps: {
 
   return router;
 }
-

@@ -177,15 +177,7 @@ export async function registerWithEmailFirebase(
     });
   }
 
-  let verificationSent = false;
-  try {
-    await sendEmailVerification(credential.user);
-    verificationSent = true;
-  } catch {
-    verificationSent = false;
-  }
-
-  return { user: credential.user, verificationSent };
+  return { user: credential.user, verificationSent: false };
 }
 
 export async function signInWithEmailFirebase(email: string, password: string): Promise<User> {

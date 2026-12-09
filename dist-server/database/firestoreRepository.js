@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { BadRequestError, ConflictError, NotFoundError, } from '../utils/errors.js';
+import { BadRequestError, NotFoundError, } from '../utils/errors.js';
 import { DEFAULT_ACHIEVEMENTS, isSameUtcDay, } from './types.js';
 const ADMIN_REF_SYMBOL = Symbol('adminRawRef');
 function wrapAdminQuery(query) {
@@ -135,9 +135,6 @@ function formatPublicHandle(user) {
     if (user.username && user.username.trim().length > 0) {
         return `@${user.username.trim()}`;
     }
-    if (typeof user.telegramUserId === 'number' && Number.isFinite(user.telegramUserId)) {
-        return `tg_${user.telegramUserId}`;
-    }
     if (user.email && user.email.includes('@')) {
         const local = user.email.split('@')[0].replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 18);
         if (local.length >= 2) {
@@ -165,19 +162,12 @@ function splitDisplayName(displayName, email) {
 }
 function mapUserDoc(id, data) {
     const now = new Date().toISOString();
-    const rawTgId = data.telegramUserId;
-    const telegramUserId = typeof rawTgId === 'number' && Number.isFinite(rawTgId)
-        ? rawTgId
-        : typeof rawTgId === 'string' && /^\d+$/.test(rawTgId)
-            ? Number(rawTgId)
-            : null;
     return {
         id,
-        firebaseUid: typeof data.firebaseUid === 'string' ? data.firebaseUid : null,
-        telegramUserId,
+        firebaseUid: typeof data.firebaseUid === 'string' ? data.firebaseUid : id,
         username: typeof data.username === 'string' ? data.username : null,
         email: typeof data.email === 'string' ? data.email : null,
-        emailVerified: typeof data.emailVerified === 'boolean' ? data.emailVerified : undefined,
+        emailVerified: Boolean(data.emailVerified),
         authProvider: typeof data.authProvider === 'string' ? data.authProvider : null,
         photoUrl: typeof data.photoUrl === 'string' ? data.photoUrl : null,
         firstName: String(data.firstName ?? 'Pioneer'),
@@ -185,7 +175,6 @@ function mapUserDoc(id, data) {
         languageCode: typeof data.languageCode === 'string' ? data.languageCode : null,
         isPremium: Boolean(data.isPremium),
         role: typeof data.role === 'string' ? data.role : 'pioneer',
-        legacyLinkedAt: typeof data.legacyLinkedAt === 'string' ? data.legacyLinkedAt : null,
         createdAt: toIsoString(data.createdAt, now),
         updatedAt: toIsoString(data.updatedAt, now),
         lastLoginAt: toIsoString(data.lastLoginAt, now),
@@ -207,20 +196,6 @@ function mapPreferencesDoc(userId, data) {
         batterySaver: typeof data.batterySaver === 'boolean' ? data.batterySaver : false,
         hideBalances: typeof data.hideBalances === 'boolean' ? data.hideBalances : false,
         updatedAt: toIsoString(data.updatedAt),
-    };
-}
-function mapSessionDoc(data) {
-    return {
-        id: String(data.id),
-        userId: String(data.userId),
-        tokenHash: String(data.tokenHash),
-        csrfTokenHash: String(data.csrfTokenHash),
-        userAgent: typeof data.userAgent === 'string' ? data.userAgent : null,
-        ipHash: typeof data.ipHash === 'string' ? data.ipHash : null,
-        expiresAt: toIsoString(data.expiresAt),
-        revokedAt: data.revokedAt ? toIsoString(data.revokedAt) : null,
-        createdAt: toIsoString(data.createdAt),
-        lastSeenAt: toIsoString(data.lastSeenAt),
     };
 }
 function mapActivityDoc(id, userId, data) {
@@ -358,227 +333,6 @@ export class FirestoreRepository {
             });
         });
     }
-    async upsertTelegramUser(input) {
-        const telegramUsersCol = this.db.collection('telegram_users');
-        const usersCol = this.db.collection('users');
-        const prefsCol = this.db.collection('user_preferences');
-        const rewardsCol = this.db.collection('reward_progress');
-        const referralCodesCol = this.db.collection('referral_codes');
-        const usernamesCol = this.db.collection('usernames');
-        const telegramDocRef = telegramUsersCol.doc(String(input.telegramUserId));
-        const normalizedNewUsername = input.username ? input.username.trim().toLowerCase() : null;
-        return this.db.runTransaction(async (tx) => {
-            const now = new Date().toISOString();
-            const mapSnap = await tx.get(telegramDocRef);
-            if (mapSnap.exists && typeof mapSnap.data()?.userId === 'string') {
-                const userId = String(mapSnap.data().userId);
-                const userRef = usersCol.doc(userId);
-                const prefRef = prefsCol.doc(userId);
-                const rewardRef = rewardsCol.doc(userId);
-                const [userSnap, prefSnap, rewardSnap] = await Promise.all([
-                    tx.get(userRef),
-                    tx.get(prefRef),
-                    tx.get(rewardRef),
-                ]);
-                const existingData = userSnap.data();
-                if (userSnap.exists && existingData) {
-                    const oldUsername = typeof existingData.username === 'string'
-                        ? existingData.username.trim().toLowerCase()
-                        : null;
-                    const referralCode = typeof existingData.referralCode === 'string' && existingData.referralCode.length > 0
-                        ? existingData.referralCode
-                        : deriveReferralCode(userId);
-                    const oldUsernameSnap = oldUsername && oldUsername !== normalizedNewUsername
-                        ? await tx.get(usernamesCol.doc(oldUsername))
-                        : null;
-                    const newUsernameSnap = normalizedNewUsername
-                        ? await tx.get(usernamesCol.doc(normalizedNewUsername))
-                        : null;
-                    const referralCodeSnap = await tx.get(referralCodesCol.doc(referralCode));
-                    const updatedDoc = {
-                        ...existingData,
-                        id: userId,
-                        telegramUserId: input.telegramUserId,
-                        username: input.username,
-                        firstName: input.firstName,
-                        lastName: input.lastName,
-                        languageCode: input.languageCode,
-                        isPremium: input.isPremium,
-                        referralCode,
-                        milevBalance: typeof existingData.milevBalance === 'number'
-                            ? existingData.milevBalance
-                            : INITIAL_STARTER_BALANCE,
-                        updatedAt: now,
-                        lastLoginAt: now,
-                    };
-                    tx.set(userRef, updatedDoc);
-                    if (!referralCodeSnap.exists) {
-                        tx.set(referralCodesCol.doc(referralCode), {
-                            userId,
-                            code: referralCode,
-                            createdAt: now,
-                        });
-                    }
-                    if (oldUsernameSnap?.exists && oldUsernameSnap.data()?.userId === userId && oldUsername) {
-                        tx.delete(usernamesCol.doc(oldUsername));
-                    }
-                    if (normalizedNewUsername &&
-                        (!newUsernameSnap?.exists || newUsernameSnap.data()?.userId === userId)) {
-                        tx.set(usernamesCol.doc(normalizedNewUsername), {
-                            userId,
-                            username: normalizedNewUsername,
-                            updatedAt: now,
-                        });
-                    }
-                    let preferences;
-                    if (prefSnap.exists && prefSnap.data()) {
-                        preferences = mapPreferencesDoc(userId, prefSnap.data());
-                    }
-                    else {
-                        const initialLang = input.languageCode === 'ar' || input.languageCode === 'fr'
-                            ? input.languageCode
-                            : 'en';
-                        preferences = {
-                            userId,
-                            theme: 'dark',
-                            language: initialLang,
-                            notificationsEnabled: true,
-                            soundEnabled: false,
-                            batterySaver: false,
-                            hideBalances: false,
-                            updatedAt: now,
-                        };
-                        tx.set(prefRef, { ...preferences });
-                    }
-                    if (!rewardSnap.exists) {
-                        tx.set(rewardRef, {
-                            userId,
-                            xp: 320,
-                            streakDays: 5,
-                            lastDailyClaimAt: null,
-                            completedTaskIds: [],
-                            achievements: DEFAULT_ACHIEVEMENTS.map((a) => ({ ...a })),
-                            updatedAt: now,
-                        });
-                    }
-                    return {
-                        user: mapUserDoc(userId, updatedDoc),
-                        preferences,
-                        isNewUser: false,
-                    };
-                }
-            }
-            // New user creation
-            const userId = crypto.randomUUID();
-            const referralCode = deriveReferralCode(userId);
-            const userRef = usersCol.doc(userId);
-            const prefRef = prefsCol.doc(userId);
-            const rewardRef = rewardsCol.doc(userId);
-            const usernameSnap = normalizedNewUsername
-                ? await tx.get(usernamesCol.doc(normalizedNewUsername))
-                : null;
-            const userData = {
-                id: userId,
-                telegramUserId: input.telegramUserId,
-                username: input.username,
-                firstName: input.firstName,
-                lastName: input.lastName,
-                languageCode: input.languageCode,
-                isPremium: input.isPremium,
-                role: 'pioneer',
-                referralCode,
-                referredByUserId: null,
-                referralCount: 0,
-                referralEarnedMilev: 0,
-                milevBalance: INITIAL_STARTER_BALANCE,
-                createdAt: now,
-                updatedAt: now,
-                lastLoginAt: now,
-            };
-            const initialLang = input.languageCode === 'ar' || input.languageCode === 'fr' ? input.languageCode : 'en';
-            const preferences = {
-                userId,
-                theme: 'dark',
-                language: initialLang,
-                notificationsEnabled: true,
-                soundEnabled: false,
-                batterySaver: false,
-                hideBalances: false,
-                updatedAt: now,
-            };
-            tx.set(telegramDocRef, {
-                userId,
-                telegramUserId: input.telegramUserId,
-                updatedAt: now,
-            });
-            tx.set(userRef, userData);
-            tx.set(referralCodesCol.doc(referralCode), {
-                userId,
-                code: referralCode,
-                createdAt: now,
-            });
-            if (normalizedNewUsername && !usernameSnap?.exists) {
-                tx.set(usernamesCol.doc(normalizedNewUsername), {
-                    userId,
-                    username: normalizedNewUsername,
-                    updatedAt: now,
-                });
-            }
-            tx.set(prefRef, { ...preferences });
-            tx.set(rewardRef, {
-                userId,
-                xp: 320,
-                streakDays: 5,
-                lastDailyClaimAt: null,
-                completedTaskIds: [],
-                achievements: DEFAULT_ACHIEVEMENTS.map((a) => ({ ...a })),
-                updatedAt: now,
-            });
-            const evt1Id = crypto.randomUUID();
-            const evt2Id = crypto.randomUUID();
-            tx.set(userRef.collection('activity_events').doc(evt1Id), {
-                id: evt1Id,
-                userId,
-                eventType: 'receive',
-                titleKey: 'receive',
-                counterparty: '@user_123',
-                counterpartyKey: null,
-                taskPlatform: null,
-                amount: 50,
-                symbol: 'MILEV',
-                status: 'demo_completed',
-                createdAt: now,
-            });
-            tx.set(userRef.collection('activity_events').doc(evt2Id), {
-                id: evt2Id,
-                userId,
-                eventType: 'reward',
-                titleKey: 'reward',
-                counterparty: '',
-                counterpartyKey: 'rewardsCenter',
-                taskPlatform: null,
-                amount: 100,
-                symbol: 'MILEV',
-                status: 'demo_completed',
-                createdAt: new Date(Date.now() + 1).toISOString(),
-            });
-            const welcomeNotifId = crypto.randomUUID();
-            tx.set(userRef.collection('notifications').doc(welcomeNotifId), {
-                id: welcomeNotifId,
-                userId,
-                titleKey: 'welcome',
-                bodyKey: 'welcomeBody',
-                category: 'system',
-                read: false,
-                createdAt: now,
-            });
-            return {
-                user: mapUserDoc(userId, userData),
-                preferences,
-                isNewUser: true,
-            };
-        });
-    }
     async upsertFirebaseUser(input) {
         const firebaseUsersCol = this.db.collection('firebase_users');
         const usersCol = this.db.collection('users');
@@ -586,7 +340,8 @@ export class FirestoreRepository {
         const rewardsCol = this.db.collection('reward_progress');
         const referralCodesCol = this.db.collection('referral_codes');
         const firebaseDocRef = firebaseUsersCol.doc(input.firebaseUid);
-        const nameParts = splitDisplayName(input.displayName, input.email);
+        const normalizedEmail = input.email ? input.email.trim().toLowerCase() : null;
+        const nameParts = splitDisplayName(input.displayName, normalizedEmail);
         return this.db.runTransaction(async (tx) => {
             const now = new Date().toISOString();
             const mapSnap = await tx.get(firebaseDocRef);
@@ -610,7 +365,7 @@ export class FirestoreRepository {
                         ...existingData,
                         id: userId,
                         firebaseUid: input.firebaseUid,
-                        email: input.email ?? existingData.email ?? null,
+                        email: normalizedEmail ?? existingData.email ?? null,
                         emailVerified: input.emailVerified,
                         authProvider: input.signInProvider ?? existingData.authProvider ?? 'firebase',
                         photoUrl: input.photoUrl ?? existingData.photoUrl ?? null,
@@ -671,7 +426,6 @@ export class FirestoreRepository {
                     };
                 }
             }
-            // Brand-new web user — NEVER auto-links to legacy Telegram accounts by email or username
             const userId = input.firebaseUid;
             const referralCode = deriveReferralCode(userId);
             const userRef = usersCol.doc(userId);
@@ -680,9 +434,8 @@ export class FirestoreRepository {
             const userData = {
                 id: userId,
                 firebaseUid: input.firebaseUid,
-                telegramUserId: null,
                 username: null,
-                email: input.email,
+                email: normalizedEmail,
                 emailVerified: input.emailVerified,
                 authProvider: input.signInProvider ?? 'password',
                 photoUrl: input.photoUrl,
@@ -778,322 +531,12 @@ export class FirestoreRepository {
             };
         });
     }
-    async issueLegacyRecoveryCode(actorUserId, targetUserIdOrTelegramId, ttlMinutes = 30) {
-        let targetUserId = null;
-        if (typeof targetUserIdOrTelegramId === 'number' || /^\d+$/.test(String(targetUserIdOrTelegramId))) {
-            const tgSnap = await this.db
-                .collection('telegram_users')
-                .doc(String(targetUserIdOrTelegramId))
-                .get();
-            if (tgSnap.exists && typeof tgSnap.data()?.userId === 'string') {
-                targetUserId = String(tgSnap.data().userId);
-            }
-        }
-        else {
-            targetUserId = String(targetUserIdOrTelegramId).trim();
-        }
-        if (!targetUserId) {
-            throw new NotFoundError('LEGACY_USER_NOT_FOUND', 'Target legacy account was not found.');
-        }
-        const userSnap = await this.db.collection('users').doc(targetUserId).get();
-        if (!userSnap.exists || !userSnap.data()) {
-            throw new NotFoundError('LEGACY_USER_NOT_FOUND', 'Target legacy account was not found.');
-        }
-        const tgId = userSnap.data().telegramUserId;
-        if (typeof tgId !== 'number' || !Number.isFinite(tgId)) {
-            throw new BadRequestError('NOT_A_LEGACY_ACCOUNT', 'Target account does not have a legacy Telegram ID.');
-        }
-        const rawBytes = crypto.randomBytes(6).toString('hex').toUpperCase();
-        const code = `MLV-${rawBytes.slice(0, 4)}-${rawBytes.slice(4, 8)}-${rawBytes.slice(8, 12)}`;
-        const codeHash = crypto.createHash('sha256').update(code).digest('hex');
-        const now = new Date();
-        const expiresAt = new Date(now.getTime() + Math.max(5, ttlMinutes) * 60_000).toISOString();
-        await this.db.runTransaction(async (tx) => {
-            tx.set(this.db.collection('legacy_recovery_codes').doc(codeHash), {
-                codeHash,
-                targetUserId: targetUserId,
-                telegramUserId: tgId,
-                createdByUserId: actorUserId,
-                createdAt: now.toISOString(),
-                expiresAt,
-                usedAt: null,
-                usedByFirebaseUid: null,
-            });
-            const logId = crypto.randomUUID();
-            tx.set(this.db.collection('admin_audit_logs').doc(logId), {
-                id: logId,
-                actorUserId,
-                action: 'ISSUE_LEGACY_RECOVERY_CODE',
-                targetType: 'user',
-                targetId: targetUserId,
-                metadata: { telegramUserId: tgId, expiresAt },
-                createdAt: now.toISOString(),
-            });
-        });
-        return {
-            code,
-            codeHash,
-            targetUserId,
-            telegramUserId: tgId,
-            expiresAt,
-        };
-    }
-    async linkLegacyTelegramAccount(firebaseUid, proof) {
-        const cleanCode = proof.recoveryCode?.trim().toUpperCase();
-        const codeHash = cleanCode
-            ? crypto.createHash('sha256').update(cleanCode).digest('hex')
-            : null;
-        if (!codeHash && (typeof proof.verifiedTelegramUserId !== 'number' || !Number.isFinite(proof.verifiedTelegramUserId))) {
-            throw new BadRequestError('LEGACY_PROOF_REQUIRED', 'A valid recovery code or verified Telegram proof is required to link a legacy account.');
-        }
-        const firebaseMapRef = this.db.collection('firebase_users').doc(firebaseUid);
-        return this.db.runTransaction(async (tx) => {
-            const now = new Date().toISOString();
-            const mapSnap = await tx.get(firebaseMapRef);
-            if (!mapSnap.exists || typeof mapSnap.data()?.userId !== 'string') {
-                throw new NotFoundError('USER_NOT_FOUND', 'Active Firebase account profile not found.');
-            }
-            const currentUserId = String(mapSnap.data().userId);
-            const currentUserRef = this.db.collection('users').doc(currentUserId);
-            const currentRewardRef = this.db.collection('reward_progress').doc(currentUserId);
-            const currentPrefRef = this.db.collection('user_preferences').doc(currentUserId);
-            const codeRef = codeHash ? this.db.collection('legacy_recovery_codes').doc(codeHash) : null;
-            const tgRef = typeof proof.verifiedTelegramUserId === 'number'
-                ? this.db.collection('telegram_users').doc(String(proof.verifiedTelegramUserId))
-                : null;
-            const [currentUserSnap, currentRewardSnap, codeSnap, tgSnap] = await Promise.all([
-                tx.get(currentUserRef),
-                tx.get(currentRewardRef),
-                codeRef ? tx.get(codeRef) : Promise.resolve(null),
-                tgRef ? tx.get(tgRef) : Promise.resolve(null),
-            ]);
-            let legacyUserId = null;
-            if (codeSnap) {
-                if (!codeSnap.exists || !codeSnap.data()) {
-                    throw new NotFoundError('INVALID_RECOVERY_CODE', 'Recovery code is invalid or expired.');
-                }
-                const cData = codeSnap.data();
-                if (cData.usedAt) {
-                    throw new ConflictError('RECOVERY_CODE_USED', 'This recovery code has already been used.');
-                }
-                if (typeof cData.expiresAt === 'string' && new Date(cData.expiresAt).getTime() <= Date.now()) {
-                    throw new BadRequestError('RECOVERY_CODE_EXPIRED', 'This recovery code has expired.');
-                }
-                legacyUserId = String(cData.targetUserId);
-            }
-            else if (tgSnap) {
-                if (!tgSnap.exists || typeof tgSnap.data()?.userId !== 'string') {
-                    throw new NotFoundError('LEGACY_USER_NOT_FOUND', 'No legacy Telegram account matches that verification.');
-                }
-                legacyUserId = String(tgSnap.data().userId);
-            }
-            if (!legacyUserId) {
-                throw new NotFoundError('LEGACY_USER_NOT_FOUND', 'Target legacy account not found.');
-            }
-            const legacyUserRef = this.db.collection('users').doc(legacyUserId);
-            const legacyPrefRef = this.db.collection('user_preferences').doc(legacyUserId);
-            const legacyUserSnap = await tx.get(legacyUserRef);
-            const legacyPrefSnap = await tx.get(legacyPrefRef);
-            if (!legacyUserSnap.exists || !legacyUserSnap.data()) {
-                throw new NotFoundError('LEGACY_USER_NOT_FOUND', 'Target legacy account no longer exists.');
-            }
-            const legacyData = legacyUserSnap.data();
-            const existingClaimant = typeof legacyData.firebaseUid === 'string' ? legacyData.firebaseUid : null;
-            if (existingClaimant && existingClaimant !== firebaseUid) {
-                throw new ConflictError('LEGACY_ACCOUNT_ALREADY_LINKED', 'This legacy account is already linked to another login.');
-            }
-            const legacyBalance = typeof legacyData.milevBalance === 'number'
-                ? legacyData.milevBalance
-                : INITIAL_STARTER_BALANCE;
-            if (currentUserId === legacyUserId) {
-                if (codeRef) {
-                    tx.update(codeRef, { usedAt: now, usedByFirebaseUid: firebaseUid });
-                }
-                const prefs = legacyPrefSnap.exists && legacyPrefSnap.data()
-                    ? mapPreferencesDoc(legacyUserId, legacyPrefSnap.data())
-                    : await this.getPreferences(legacyUserId);
-                return {
-                    linked: true,
-                    alreadyLinked: true,
-                    user: mapUserDoc(legacyUserId, legacyData),
-                    preferences: prefs,
-                    milevBalance: legacyBalance,
-                };
-            }
-            const currentData = currentUserSnap.data();
-            if (currentData) {
-                if (typeof currentData.telegramUserId === 'number' && Number.isFinite(currentData.telegramUserId)) {
-                    throw new ConflictError('ACCOUNT_ALREADY_LINKED', 'Your current account is already linked to a legacy Telegram profile.');
-                }
-                const currentBalance = typeof currentData.milevBalance === 'number'
-                    ? currentData.milevBalance
-                    : INITIAL_STARTER_BALANCE;
-                const rewardData = currentRewardSnap.exists ? currentRewardSnap.data() : null;
-                const hasTasksOrClaim = Boolean(rewardData?.lastDailyClaimAt) ||
-                    (Array.isArray(rewardData?.completedTaskIds) && rewardData.completedTaskIds.length > 0);
-                if (currentBalance !== INITIAL_STARTER_BALANCE || currentData.referredByUserId || hasTasksOrClaim) {
-                    throw new ConflictError('ACCOUNT_HAS_EXISTING_ACTIVITY', 'Cannot overwrite an account with existing rewards, referrals, or transfers. Sign in with a fresh account to recover your legacy balance.');
-                }
-            }
-            const updatedLegacyDoc = {
-                ...legacyData,
-                firebaseUid,
-                email: currentData?.email ?? legacyData.email ?? null,
-                emailVerified: Boolean(currentData?.emailVerified ?? true),
-                authProvider: currentData?.authProvider ?? legacyData.authProvider ?? 'firebase',
-                photoUrl: currentData?.photoUrl ?? legacyData.photoUrl ?? null,
-                legacyLinkedAt: now,
-                updatedAt: now,
-                lastLoginAt: now,
-            };
-            // Atomically re-point firebaseUid -> legacyUserId, preserving 100% of legacy subcollections & balance
-            tx.set(firebaseMapRef, {
-                userId: legacyUserId,
-                firebaseUid,
-                linkedLegacyUserId: legacyUserId,
-                updatedAt: now,
-            });
-            tx.set(legacyUserRef, updatedLegacyDoc);
-            if (codeRef) {
-                tx.update(codeRef, {
-                    usedAt: now,
-                    usedByFirebaseUid: firebaseUid,
-                });
-            }
-            // Clean up unused temporary empty starter shell for new Firebase signup
-            if (currentData && typeof currentData.referralCode === 'string') {
-                tx.delete(this.db.collection('referral_codes').doc(currentData.referralCode));
-            }
-            if (currentUserSnap.exists)
-                tx.delete(currentUserRef);
-            if (currentRewardSnap.exists)
-                tx.delete(currentRewardRef);
-            tx.delete(currentPrefRef);
-            const logId = crypto.randomUUID();
-            tx.set(this.db.collection('admin_audit_logs').doc(logId), {
-                id: logId,
-                actorUserId: legacyUserId,
-                action: 'LINK_LEGACY_TELEGRAM_ACCOUNT',
-                targetType: 'user',
-                targetId: legacyUserId,
-                metadata: {
-                    firebaseUid,
-                    previousShellUserId: currentUserId,
-                    method: codeRef ? 'recovery_code' : 'telegram_init_data',
-                    preservedBalance: legacyBalance,
-                },
-                createdAt: now,
-            });
-            const prefs = legacyPrefSnap.exists && legacyPrefSnap.data()
-                ? mapPreferencesDoc(legacyUserId, legacyPrefSnap.data())
-                : {
-                    userId: legacyUserId,
-                    theme: 'dark',
-                    language: 'en',
-                    notificationsEnabled: true,
-                    soundEnabled: false,
-                    batterySaver: false,
-                    hideBalances: false,
-                    updatedAt: now,
-                };
-            if (!legacyPrefSnap.exists) {
-                tx.set(legacyPrefRef, { ...prefs });
-            }
-            return {
-                linked: true,
-                alreadyLinked: false,
-                user: mapUserDoc(legacyUserId, updatedLegacyDoc),
-                preferences: prefs,
-                milevBalance: legacyBalance,
-            };
-        });
-    }
     async getUserById(userId) {
         const snap = await this.db.collection('users').doc(userId).get();
         if (!snap.exists || !snap.data()) {
             return null;
         }
         return mapUserDoc(snap.id, snap.data());
-    }
-    async createSession(input) {
-        const now = new Date().toISOString();
-        const sessionId = crypto.randomUUID();
-        const session = {
-            id: sessionId,
-            userId: input.userId,
-            tokenHash: input.tokenHash,
-            csrfTokenHash: input.csrfTokenHash,
-            userAgent: input.userAgent,
-            ipHash: input.ipHash,
-            expiresAt: input.expiresAt.toISOString(),
-            revokedAt: null,
-            createdAt: now,
-            lastSeenAt: now,
-        };
-        const sessionsCol = this.db.collection('user_sessions');
-        const sessionIdsCol = this.db.collection('session_ids');
-        await this.db.runTransaction(async (tx) => {
-            tx.set(sessionsCol.doc(input.tokenHash), { ...session });
-            tx.set(sessionIdsCol.doc(sessionId), {
-                id: sessionId,
-                tokenHash: input.tokenHash,
-                userId: input.userId,
-                createdAt: now,
-            });
-        });
-        return session;
-    }
-    async findActiveSessionByTokenHash(tokenHash) {
-        const sessionSnap = await this.db.collection('user_sessions').doc(tokenHash).get();
-        if (!sessionSnap.exists || !sessionSnap.data()) {
-            return null;
-        }
-        const session = mapSessionDoc(sessionSnap.data());
-        if (session.revokedAt) {
-            return null;
-        }
-        if (new Date(session.expiresAt).getTime() <= Date.now()) {
-            return null;
-        }
-        const user = await this.getUserById(session.userId);
-        if (!user) {
-            return null;
-        }
-        return { session, user };
-    }
-    async touchSession(sessionId) {
-        const indexSnap = await this.db.collection('session_ids').doc(sessionId).get();
-        const tokenHash = indexSnap.data()?.tokenHash;
-        if (typeof tokenHash !== 'string') {
-            return;
-        }
-        const sessionRef = this.db.collection('user_sessions').doc(tokenHash);
-        const sessionSnap = await sessionRef.get();
-        if (!sessionSnap.exists) {
-            return;
-        }
-        await sessionRef.update({
-            lastSeenAt: new Date().toISOString(),
-        });
-    }
-    async revokeSession(sessionId) {
-        const indexRef = this.db.collection('session_ids').doc(sessionId);
-        const sessionsCol = this.db.collection('user_sessions');
-        await this.db.runTransaction(async (tx) => {
-            const indexSnap = await tx.get(indexRef);
-            const tokenHash = indexSnap.data()?.tokenHash;
-            if (typeof tokenHash !== 'string') {
-                return;
-            }
-            const sessionRef = sessionsCol.doc(tokenHash);
-            const sessionSnap = await tx.get(sessionRef);
-            if (!sessionSnap.exists || sessionSnap.data()?.revokedAt) {
-                return;
-            }
-            tx.update(sessionRef, {
-                revokedAt: new Date().toISOString(),
-            });
-        });
     }
     async getPreferences(userId) {
         const prefRef = this.db.collection('user_preferences').doc(userId);
@@ -1485,35 +928,29 @@ export class FirestoreRepository {
         const senderRef = this.db.collection('users').doc(fromUserId);
         // Resolve recipient reference outside/before writes
         let resolvedRecipientUserId = null;
-        const tgMatch = /^tg_(\d+)$/i.exec(trimmedTarget);
-        if (tgMatch) {
-            const tgSnap = await this.db.collection('telegram_users').doc(tgMatch[1]).get();
-            if (tgSnap.exists && typeof tgSnap.data()?.userId === 'string') {
-                resolvedRecipientUserId = String(tgSnap.data().userId);
-            }
+        const directSnap = await this.db.collection('users').doc(trimmedTarget).get();
+        if (directSnap.exists) {
+            resolvedRecipientUserId = directSnap.id;
         }
-        else if (trimmedTarget.startsWith('@')) {
-            const unameSnap = await this.db
-                .collection('usernames')
-                .doc(trimmedTarget.slice(1).toLowerCase())
+        else if (trimmedTarget.includes('@') && !trimmedTarget.startsWith('@')) {
+            const emailSnap = await this.db
+                .collection('users')
+                .where('email', '==', trimmedTarget.toLowerCase())
+                .limit(1)
                 .get();
-            if (unameSnap.exists && typeof unameSnap.data()?.userId === 'string') {
-                resolvedRecipientUserId = String(unameSnap.data().userId);
+            if (!emailSnap.empty) {
+                resolvedRecipientUserId = emailSnap.docs[0].id;
             }
         }
         else {
-            const directSnap = await this.db.collection('users').doc(trimmedTarget).get();
-            if (directSnap.exists) {
-                resolvedRecipientUserId = directSnap.id;
-            }
-            else {
-                const unameSnap = await this.db
-                    .collection('usernames')
-                    .doc(trimmedTarget.toLowerCase())
-                    .get();
-                if (unameSnap.exists && typeof unameSnap.data()?.userId === 'string') {
-                    resolvedRecipientUserId = String(unameSnap.data().userId);
-                }
+            const handle = trimmedTarget.replace(/^@/, '').toLowerCase();
+            const unameSnap = await this.db
+                .collection('users')
+                .where('username', '==', handle)
+                .limit(1)
+                .get();
+            if (!unameSnap.empty) {
+                resolvedRecipientUserId = unameSnap.docs[0].id;
             }
         }
         if (!resolvedRecipientUserId) {
@@ -1564,13 +1001,11 @@ export class FirestoreRepository {
             const senderLabel = formatPublicHandle({
                 id: fromUserId,
                 username: typeof senderData.username === 'string' ? senderData.username : null,
-                telegramUserId: typeof senderData.telegramUserId === 'number' ? senderData.telegramUserId : null,
                 email: typeof senderData.email === 'string' ? senderData.email : null,
             });
             const recipientLabel = formatPublicHandle({
                 id: resolvedRecipientUserId,
                 username: typeof recipientData.username === 'string' ? recipientData.username : null,
-                telegramUserId: typeof recipientData.telegramUserId === 'number' ? recipientData.telegramUserId : null,
                 email: typeof recipientData.email === 'string' ? recipientData.email : null,
             });
             const senderEventId = crypto.randomUUID();

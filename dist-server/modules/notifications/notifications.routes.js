@@ -13,7 +13,7 @@ export function createNotificationsRouter(deps) {
             next(err);
         }
     });
-    router.post('/read-all', deps.requireAuth, deps.requireCsrf, async (req, res, next) => {
+    router.post('/read-all', deps.requireAuth, async (req, res, next) => {
         try {
             const userId = req.auth.user.id;
             const updatedCount = deps.repo.markAllNotificationsRead

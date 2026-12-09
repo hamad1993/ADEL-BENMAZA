@@ -10,20 +10,20 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
     toastMessage,
     backendAuthStatus,
     backendError,
-    telegramAuth,
+    authSession,
     retryBackendAuth,
     exitDevDemoMode,
     t,
   } = useApp();
 
   const showDemoBanner =
-    !telegramAuth.isServerVerified && backendAuthStatus === 'dev_demo_fallback';
+    !authSession.isServerVerified && backendAuthStatus === 'dev_demo_fallback';
   const showAuthAlert =
-    !telegramAuth.isServerVerified &&
+    !authSession.isServerVerified &&
     (backendAuthStatus === 'error' || backendAuthStatus === 'unauthenticated');
 
   return (
-    <div className="min-h-[var(--tg-viewport-height)] bg-[var(--milev-bg-canvas)] text-[var(--milev-text-primary)] flex flex-col lg:flex-row">
+    <div className="min-h-[var(--app-viewport-height)] bg-[var(--milev-bg-canvas)] text-[var(--milev-text-primary)] flex flex-col lg:flex-row">
       <DesktopSidebar />
 
       <div className="flex-1 min-w-0 flex flex-col">

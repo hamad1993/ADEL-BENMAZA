@@ -11,10 +11,8 @@ import { createRateLimitMiddleware } from './middleware/rateLimit.js';
 import { createRequireAdminMiddleware } from './middleware/requireAdmin.js';
 import {
   createRequireAuthMiddleware,
-  createRequireVerifiedEmailMiddleware,
   type FirebaseIdTokenVerifier,
 } from './middleware/requireAuth.js';
-import { createRequireCsrfMiddleware } from './middleware/requireCsrf.js';
 import { createSecurityHeadersMiddleware } from './middleware/securityHeaders.js';
 import { createActivityRouter } from './modules/activity/activity.routes.js';
 import { createAdminRouter } from './modules/admin/admin.routes.js';
@@ -68,9 +66,7 @@ export function createApp(options: CreateAppOptions): Express {
   const requireAuth = createRequireAuthMiddleware(config, repo, {
     verifyIdToken: options.verifyIdToken,
   });
-  const requireVerifiedEmail = createRequireVerifiedEmailMiddleware();
   const requireAdmin = createRequireAdminMiddleware();
-  const requireCsrf = createRequireCsrfMiddleware(config);
 
   const hasFirebaseAdminConfig = Boolean(
     config.firebaseServiceAccountJson ||
@@ -89,17 +85,11 @@ export function createApp(options: CreateAppOptions): Express {
               provider: 'firebase-cloud-firestore',
               projectId: config.firebaseProjectId,
             }
-          : repo.kind === 'postgres'
-            ? {
-                connected: dbOk,
-                type: 'postgresql',
-                provider: 'neon-compatible-pg',
-              }
-            : {
-                connected: dbOk,
-                type: 'memory-dev-fallback',
-                provider: 'in-memory',
-              };
+          : {
+              connected: dbOk,
+              type: 'memory-dev-fallback',
+              provider: 'in-memory',
+            };
 
       res.status(dbOk ? 200 : 503).json({
         status: dbOk ? 'ok' : 'degraded',
@@ -107,7 +97,6 @@ export function createApp(options: CreateAppOptions): Express {
         storage: repo.kind,
         database: dbMeta,
         authMode: 'firebase-auth',
-        telegramConfigured: Boolean(config.telegramBotToken),
       });
     } catch (err) {
       next(err);
@@ -117,29 +106,25 @@ export function createApp(options: CreateAppOptions): Express {
   app.use(
     '/api/auth',
     createAuthRouter({
-      config,
       repo,
       requireAuth,
-      requireVerifiedEmail,
-      requireCsrf,
       authRateLimit: authLimiter,
     })
   );
 
-  app.use('/api/users', createUsersRouter({ repo, requireAuth, requireVerifiedEmail, requireCsrf }));
-  app.use('/api/users', createPreferencesRouter({ repo, requireAuth, requireCsrf }));
+  app.use('/api/users', createUsersRouter({ repo, requireAuth }));
+  app.use('/api/users', createPreferencesRouter({ repo, requireAuth }));
   app.use('/api/activity', createActivityRouter({ repo, requireAuth }));
-  app.use('/api/rewards', createRewardsRouter({ repo, requireAuth, requireVerifiedEmail, requireCsrf }));
-  app.use('/api/referrals', createReferralsRouter({ repo, requireAuth, requireVerifiedEmail, requireCsrf }));
-  app.use('/api/notifications', createNotificationsRouter({ repo, requireAuth, requireCsrf }));
-  app.use('/api/community', createCommunityRouter({ repo, requireAuth, requireVerifiedEmail, requireCsrf }));
+  app.use('/api/rewards', createRewardsRouter({ repo, requireAuth }));
+  app.use('/api/referrals', createReferralsRouter({ repo, requireAuth }));
+  app.use('/api/notifications', createNotificationsRouter({ repo, requireAuth }));
+  app.use('/api/community', createCommunityRouter({ repo, requireAuth }));
   app.use(
     '/api/admin',
     createAdminRouter({
       repo,
       requireAuth,
       requireAdmin,
-      requireCsrf,
       onRoleUpdated: hasFirebaseAdminConfig
         ? (firebaseUid, role) => setFirebaseUserCustomClaims(config, firebaseUid, role)
         : undefined,

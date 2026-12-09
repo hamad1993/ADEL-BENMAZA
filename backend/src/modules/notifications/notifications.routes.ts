@@ -4,7 +4,6 @@ import type { MilevRepository } from '../../database/types.js';
 export function createNotificationsRouter(deps: {
   repo: MilevRepository;
   requireAuth: RequestHandler;
-  requireCsrf: RequestHandler;
 }): Router {
   const router = Router();
 
@@ -20,7 +19,7 @@ export function createNotificationsRouter(deps: {
     }
   });
 
-  router.post('/read-all', deps.requireAuth, deps.requireCsrf, async (req, res, next) => {
+  router.post('/read-all', deps.requireAuth, async (req, res, next) => {
     try {
       const userId = req.auth!.user.id;
       const updatedCount = deps.repo.markAllNotificationsRead

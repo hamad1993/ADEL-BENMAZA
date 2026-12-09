@@ -3,12 +3,10 @@ import type { AppSettings, Language, ThemePreference } from '../types';
 export interface BackendPublicUser {
   id: string;
   firebaseUid: string | null;
-  telegramUserId: string | null;
   email: string | null;
   emailVerified: boolean | null;
   authProvider: string;
   photoUrl: string | null;
-  legacyLinkedAt: string | null;
   username: string | null;
   firstName: string;
   lastName: string | null;
@@ -31,11 +29,10 @@ export interface BackendPreferences {
 
 export interface BackendAuthResponse {
   verificationMode: 'server_verified';
-  authMethod?: 'firebase' | 'cookie_session';
+  authMethod: 'firebase';
   emailVerified?: boolean;
   user: BackendPublicUser;
   preferences: BackendPreferences;
-  csrfToken: string | null;
   summary?: {
     xp: number;
     streakDays: number;
@@ -162,13 +159,8 @@ export function buildApiUrl(path: string, baseUrl: string = resolveApiBaseUrl())
   return baseUrl ? `${baseUrl}${normalizedPath}` : normalizedPath;
 }
 
-// Held strictly in JS memory (never persisted in localStorage/sessionStorage)
-let memoryCsrfToken: string | null = null;
+// Firebase ID token provider held strictly in memory via Firebase Auth SDK
 let idTokenProvider: ((forceRefresh?: boolean) => Promise<string | null>) | null = null;
-
-export function setMemoryCsrfToken(token: string | null): void {
-  memoryCsrfToken = token;
-}
 
 export function setIdTokenProvider(
   provider: ((forceRefresh?: boolean) => Promise<string | null>) | null
@@ -203,15 +195,11 @@ async function request<T>(
       headers.Authorization = `Bearer ${idToken}`;
     }
   }
-  if (method !== 'GET' && memoryCsrfToken) {
-    headers['X-CSRF-Token'] = memoryCsrfToken;
-  }
 
   try {
     const response = await fetch(buildApiUrl(path), {
       method,
       headers,
-      credentials: 'include',
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       signal: controller.signal,
     });
@@ -258,24 +246,6 @@ export const apiClient = {
   syncFirebaseSession: () =>
     request<BackendAuthResponse>('/api/auth/session', {
       method: 'POST',
-    }),
-
-  linkLegacyAccount: (payload: { recoveryCode?: string; telegramInitData?: string }) =>
-    request<{
-      linked: boolean;
-      alreadyLinked: boolean;
-      user: BackendPublicUser;
-      preferences: BackendPreferences;
-      milevBalance: number;
-    }>('/api/auth/link-legacy', {
-      method: 'POST',
-      body: payload,
-    }),
-
-  authTelegram: (initData: string) =>
-    request<BackendAuthResponse>('/api/auth/telegram', {
-      method: 'POST',
-      body: { initData },
     }),
 
   getAuthMe: () => request<BackendAuthResponse>('/api/auth/me'),

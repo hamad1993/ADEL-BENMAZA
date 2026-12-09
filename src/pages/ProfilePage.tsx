@@ -8,9 +8,10 @@ import {
   ChevronRight,
   Crown,
   HelpCircle,
-  Link2,
   Loader2,
   Lock,
+  Mail,
+  RefreshCw,
   Settings,
   ShieldCheck,
   User,
@@ -23,13 +24,15 @@ import { useTranslation } from '../hooks/useTranslation';
 
 export const ProfilePage: React.FC = () => {
   const {
-    telegramAuth,
+    authSession,
+    firebaseUser,
     backendAuthStatus,
     backendError,
     retryBackendAuth,
     exitDevDemoMode,
     logoutSession,
-    linkLegacyAccount,
+    resendVerificationEmail,
+    refreshEmailVerification,
     showToast,
     xp,
     transactions,
@@ -40,41 +43,52 @@ export const ProfilePage: React.FC = () => {
   const { t, isRtl, formatNum } = useTranslation();
 
   const [sheet, setSheet] = useState<'account' | 'security' | 'help' | null>(null);
-  const [recoveryCode, setRecoveryCode] = useState('');
-  const [isLinkingLegacy, setIsLinkingLegacy] = useState(false);
-  const [legacyError, setLegacyError] = useState<string | null>(null);
-  const [legacySuccess, setLegacySuccess] = useState(false);
+  const [isSendingVerifyEmail, setIsSendingVerifyEmail] = useState(false);
+  const [isRefreshingVerify, setIsRefreshingVerify] = useState(false);
+  const [verifySent, setVerifySent] = useState(false);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
   const ChevronIcon = isRtl ? ChevronLeft : ChevronRight;
 
   const resolveSourceLabel = () => {
-    switch (telegramAuth.displayUser.sourceLabelKey) {
+    switch (authSession.displayUser.sourceLabelKey) {
       case 'firebaseGoogleSource':
         return t.common.firebaseGoogle;
       case 'firebaseEmailSource':
         return t.common.firebaseEmail;
-      case 'telegramSource':
-        return t.common.telegramWebApp;
       default:
         return t.common.unverifiedClient;
     }
   };
 
-  const handleLinkLegacySubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = recoveryCode.trim();
-    if (!clean || isLinkingLegacy) return;
-    setLegacyError(null);
-    setLegacySuccess(false);
-    setIsLinkingLegacy(true);
+  const handleSendOptionalVerification = async () => {
+    if (isSendingVerifyEmail) return;
+    setVerifyError(null);
+    setVerifySent(false);
+    setIsSendingVerifyEmail(true);
     try {
-      await linkLegacyAccount({ recoveryCode: clean });
-      setRecoveryCode('');
-      setLegacySuccess(true);
-      showToast(t.profile.accountSheet.linkLegacySuccess);
+      await resendVerificationEmail();
+      setVerifySent(true);
+      showToast(t.auth.verificationResent);
     } catch (err) {
-      setLegacyError(err instanceof Error ? err.message : t.auth.authErrorTitle);
+      setVerifyError(err instanceof Error ? err.message : t.auth.authErrorTitle);
     } finally {
-      setIsLinkingLegacy(false);
+      setIsSendingVerifyEmail(false);
+    }
+  };
+
+  const handleRefreshOptionalVerification = async () => {
+    if (isRefreshingVerify) return;
+    setVerifyError(null);
+    setIsRefreshingVerify(true);
+    try {
+      const verified = await refreshEmailVerification();
+      showToast(
+        verified ? t.common.emailVerifiedBadge : t.profile.accountSheet.verificationPendingToast
+      );
+    } catch (err) {
+      setVerifyError(err instanceof Error ? err.message : t.auth.authErrorTitle);
+    } finally {
+      setIsRefreshingVerify(false);
     }
   };
 
@@ -89,9 +103,9 @@ export const ProfilePage: React.FC = () => {
 
           <div className="mt-3.5 flex items-center gap-1.5">
             <h2 className="text-lg font-bold tracking-tight">
-              {telegramAuth.displayUser.displayName}
+              {authSession.displayUser.displayName}
             </h2>
-            {telegramAuth.isServerVerified ? (
+            {authSession.isServerVerified ? (
               <BadgeCheck className="w-5 h-5 text-blue-400 shrink-0" />
             ) : (
               <span className="px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/35 text-[10px] font-bold uppercase tracking-wider text-amber-300">
@@ -101,7 +115,7 @@ export const ProfilePage: React.FC = () => {
           </div>
 
           <div dir="ltr" className="text-xs text-slate-300 mt-0.5 font-mono-num">
-            {telegramAuth.displayUser.handle}
+            {authSession.displayUser.handle}
           </div>
 
           <div className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300">
@@ -234,26 +248,26 @@ export const ProfilePage: React.FC = () => {
         </section>
       </div>
 
-      {/* Account & Telegram Context Sheet */}
+      {/* Account Sheet */}
       <BottomSheet
         open={sheet === 'account'}
         onClose={() => setSheet(null)}
         title={t.profile.accountSheet.title}
       >
         <div className="space-y-4">
-          {!telegramAuth.isServerVerified && (
+          {!authSession.isServerVerified && (
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
               {backendError ?? t.profile.accountSheet.authWarning}
             </div>
           )}
           <div className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-            {telegramAuth.displayUser.email && (
+            {authSession.displayUser.email && (
               <div className="py-2.5 flex justify-between gap-3">
                 <span className="text-slate-500 dark:text-slate-400">
                   {t.profile.accountSheet.email}
                 </span>
                 <span dir="ltr" className="font-mono-num text-xs truncate">
-                  {telegramAuth.displayUser.email}
+                  {authSession.displayUser.email}
                 </span>
               </div>
             )}
@@ -262,7 +276,7 @@ export const ProfilePage: React.FC = () => {
                 {t.profile.accountSheet.handle}
               </span>
               <span dir="ltr" className="font-mono-num">
-                {telegramAuth.displayUser.handle}
+                {authSession.displayUser.handle}
               </span>
             </div>
             <div className="py-2.5 flex justify-between gap-3">
@@ -271,19 +285,19 @@ export const ProfilePage: React.FC = () => {
               </span>
               <span className="text-end text-xs font-medium">{resolveSourceLabel()}</span>
             </div>
-            {telegramAuth.displayUser.email && (
+            {authSession.displayUser.email && (
               <div className="py-2.5 flex justify-between gap-3">
                 <span className="text-slate-500 dark:text-slate-400">
                   {t.profile.accountSheet.emailStatus}
                 </span>
                 <span
                   className={`text-end text-xs font-semibold ${
-                    telegramAuth.displayUser.emailVerified
+                    authSession.displayUser.emailVerified
                       ? 'text-emerald-600 dark:text-emerald-400'
                       : 'text-amber-600 dark:text-amber-400'
                   }`}
                 >
-                  {telegramAuth.displayUser.emailVerified
+                  {authSession.displayUser.emailVerified
                     ? t.common.emailVerifiedBadge
                     : t.common.emailUnverifiedBadge}
                 </span>
@@ -291,28 +305,18 @@ export const ProfilePage: React.FC = () => {
             )}
             <div className="py-2.5 flex justify-between gap-3">
               <span className="text-slate-500 dark:text-slate-400">
-                {t.profile.accountSheet.legacyTelegramStatus}
-              </span>
-              <span className="text-end text-xs font-medium">
-                {telegramAuth.displayUser.telegramLinked
-                  ? t.profile.accountSheet.legacyLinked
-                  : t.profile.accountSheet.legacyNotLinked}
-              </span>
-            </div>
-            <div className="py-2.5 flex justify-between gap-3">
-              <span className="text-slate-500 dark:text-slate-400">
                 {t.profile.accountSheet.status}
               </span>
               <span
                 className={`text-end text-xs font-semibold ${
-                  telegramAuth.isServerVerified
+                  authSession.isServerVerified
                     ? 'text-emerald-600 dark:text-emerald-400'
                     : backendAuthStatus === 'error'
                       ? 'text-rose-600 dark:text-rose-400'
                       : 'text-amber-600 dark:text-amber-400'
                 }`}
               >
-                {telegramAuth.isServerVerified
+                {authSession.isServerVerified
                   ? t.common.serverVerified
                   : backendAuthStatus === 'dev_demo_fallback'
                     ? t.common.demoOnlyStatus
@@ -323,44 +327,55 @@ export const ProfilePage: React.FC = () => {
             </div>
           </div>
 
-          {backendAuthStatus === 'authenticated' && !telegramAuth.displayUser.telegramLinked && (
-            <form
-              onSubmit={handleLinkLegacySubmit}
-              className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#081024] border border-slate-200 dark:border-slate-800 space-y-2.5"
-            >
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
-                <Link2 className="w-4 h-4 text-blue-500 shrink-0" />
-                <span>{t.profile.accountSheet.linkLegacyTitle}</span>
-              </div>
-              <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                {t.profile.accountSheet.linkLegacyDesc}
-              </p>
-              <input
-                type="text"
-                dir="ltr"
-                value={recoveryCode}
-                onChange={(e) => setRecoveryCode(e.target.value)}
-                placeholder={t.profile.accountSheet.recoveryCodePlaceholder}
-                aria-label={t.profile.accountSheet.recoveryCodeLabel}
-                className="w-full min-h-[42px] px-3 rounded-xl bg-white dark:bg-[#0D1833] border border-slate-200 dark:border-slate-700 text-xs font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-              {legacyError && <p className="text-[11px] text-rose-500 font-medium">{legacyError}</p>}
-              {legacySuccess && (
-                <div className="flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t.profile.accountSheet.linkLegacySuccess}</span>
+          {backendAuthStatus === 'authenticated' &&
+            firebaseUser &&
+            authSession.displayUser.email &&
+            !authSession.displayUser.emailVerified && (
+              <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#081024] border border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+                  <Mail className="w-4 h-4 text-amber-500 shrink-0" />
+                  <span>{t.profile.accountSheet.optionalVerifyTitle}</span>
                 </div>
-              )}
-              <button
-                type="submit"
-                disabled={isLinkingLegacy || !recoveryCode.trim()}
-                className="w-full min-h-[42px] rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-              >
-                {isLinkingLegacy && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
-                <span>{t.profile.accountSheet.linkLegacySubmit}</span>
-              </button>
-            </form>
-          )}
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {t.profile.accountSheet.optionalVerifyDesc}
+                </p>
+                {verifyError && <p className="text-[11px] text-rose-500 font-medium">{verifyError}</p>}
+                {verifySent && (
+                  <div className="flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t.auth.verificationResent}</span>
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSendOptionalVerification()}
+                    disabled={isSendingVerifyEmail || isRefreshingVerify}
+                    className="w-full min-h-[40px] px-3 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    {isSendingVerifyEmail ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <Mail className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{t.profile.accountSheet.sendVerificationBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleRefreshOptionalVerification()}
+                    disabled={isSendingVerifyEmail || isRefreshingVerify}
+                    className="w-full min-h-[40px] px-3 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800/60 disabled:opacity-60 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    {isRefreshingVerify ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{t.profile.accountSheet.refreshVerificationBtn}</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
           {backendAuthStatus === 'authenticated' && (
             <button

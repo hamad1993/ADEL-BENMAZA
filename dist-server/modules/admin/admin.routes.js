@@ -18,11 +18,6 @@ const updateUserRoleSchema = z
     role: z.enum(['pioneer', 'admin']),
 })
     .strict();
-const issueRecoveryCodeSchema = z
-    .object({
-    targetUserIdOrTelegramId: z.string().trim().min(1).max(128),
-})
-    .strict();
 const userIdParamSchema = z
     .string()
     .trim()
@@ -41,7 +36,7 @@ export function createAdminRouter(deps) {
             next(err);
         }
     });
-    router.patch('/config', deps.requireAuth, deps.requireAdmin, deps.requireCsrf, validateBody(updateSystemConfigSchema), async (req, res, next) => {
+    router.patch('/config', deps.requireAuth, deps.requireAdmin, validateBody(updateSystemConfigSchema), async (req, res, next) => {
         try {
             if (!deps.repo.updateSystemConfig) {
                 throw new NotFoundError('FEATURE_UNAVAILABLE', 'System config updates are not supported on this store.');
@@ -54,7 +49,7 @@ export function createAdminRouter(deps) {
             next(err);
         }
     });
-    router.patch('/users/:userId/role', deps.requireAuth, deps.requireAdmin, deps.requireCsrf, validateBody(updateUserRoleSchema), async (req, res, next) => {
+    router.patch('/users/:userId/role', deps.requireAuth, deps.requireAdmin, validateBody(updateUserRoleSchema), async (req, res, next) => {
         try {
             if (!deps.repo.updateUserRole) {
                 throw new NotFoundError('FEATURE_UNAVAILABLE', 'User role management is not supported on this store.');
@@ -71,19 +66,6 @@ export function createAdminRouter(deps) {
                 });
             }
             res.status(200).json({ user: updatedUser });
-        }
-        catch (err) {
-            next(err);
-        }
-    });
-    router.post('/legacy-recovery-codes', deps.requireAuth, deps.requireAdmin, deps.requireCsrf, validateBody(issueRecoveryCodeSchema), async (req, res, next) => {
-        try {
-            if (!deps.repo.issueLegacyRecoveryCode) {
-                throw new NotFoundError('FEATURE_UNAVAILABLE', 'Legacy recovery code issuance is not supported on this store.');
-            }
-            const { targetUserIdOrTelegramId } = req.body;
-            const issued = await deps.repo.issueLegacyRecoveryCode(req.auth.user.id, targetUserIdOrTelegramId);
-            res.status(201).json(issued);
         }
         catch (err) {
             next(err);

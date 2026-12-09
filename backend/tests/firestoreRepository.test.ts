@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
 import { loadConfig, resolveActiveStorageBackend, type AppConfig } from '../src/config/env.js';
+import type { VerifiedFirebaseToken } from '../src/database/firebaseAdmin.js';
 import {
   FirestoreRepository,
   type FirestoreAdapter,
@@ -15,10 +16,8 @@ import {
   type FirestoreTransaction,
   type FirestoreWhereOperator,
 } from '../src/database/firestoreRepository.js';
-import { signTelegramInitDataForTest } from '../src/security/telegramAuth.js';
+import { UnauthorizedError } from '../src/utils/errors.js';
 import { buildApiUrl, resolveApiBaseUrl } from '../../src/services/apiClient.js';
-
-const BOT_TOKEN = '9988776655:TEST_FIRESTORE_BOT_TOKEN';
 
 interface QueryFilter {
   field: string;
@@ -231,55 +230,23 @@ function createFirestoreTestConfig(): AppConfig {
     port: 0,
     appOrigins: ['https://timgad-tawny.vercel.app'],
     dbProvider: 'firestore',
-    databaseUrl: null,
     firebaseProjectId: 'milev-6d087',
     firebaseDatabaseId: null,
-    firebaseServiceAccountJson: '{"project_id":"milev-6d087","client_email":"test@milev-6d087.iam.gserviceaccount.com","private_key":"test"}',
+    firebaseServiceAccountJson: null,
     firebaseClientEmail: null,
     firebasePrivateKey: null,
     firebaseUseAdc: false,
-    telegramBotToken: BOT_TOKEN,
-    sessionSecret: crypto.randomBytes(32).toString('hex'),
-    initDataMaxAgeSeconds: 300,
-    sessionTtlHours: 24,
     trustProxy: true,
   };
 }
 
-function buildSignedInitData(user: {
-  id: number;
-  first_name: string;
-  last_name?: string;
-  username?: string;
-  language_code?: string;
-  is_premium?: boolean;
-}) {
-  return signTelegramInitDataForTest(
-    {
-      auth_date: String(Math.floor(Date.now() / 1000)),
-      query_id: `q-${user.id}`,
-      user: JSON.stringify(user),
-    },
-    BOT_TOKEN
-  );
-}
-
-function extractCookieHeader(res: Response): string {
-  const raw = res.headers.get('set-cookie') || '';
-  const match = /milev_session=([^;]+)/.exec(raw);
-  assert.ok(match, 'Expected milev_session cookie');
-  return `milev_session=${match[1]}`;
-}
-
-test('loadConfig and resolveActiveStorageBackend select Firestore cleanly and preserve PostgreSQL rollback', () => {
+test('loadConfig and resolveActiveStorageBackend enforce Cloud Firestore exclusively in production', () => {
   const firestoreCfg = loadConfig({
     NODE_ENV: 'production',
     DB_PROVIDER: 'firestore',
     FIREBASE_PROJECT_ID: 'milev-6d087',
     FIREBASE_CLIENT_EMAIL: 'firebase-adminsdk@milev-6d087.iam.gserviceaccount.com',
     FIREBASE_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\\nTEST\\n-----END PRIVATE KEY-----\\n',
-    TELEGRAM_BOT_TOKEN: BOT_TOKEN,
-    SESSION_SECRET: 's'.repeat(40),
   });
   assert.equal(resolveActiveStorageBackend(firestoreCfg), 'firestore');
   assert.equal(firestoreCfg.firebaseProjectId, 'milev-6d087');
@@ -287,41 +254,52 @@ test('loadConfig and resolveActiveStorageBackend select Firestore cleanly and pr
 
   const autoFirestoreCfg = loadConfig({
     NODE_ENV: 'production',
-    FIREBASE_SERVICE_ACCOUNT_JSON: '{"client_email":"svc@milev-6d087.iam.gserviceaccount.com","private_key":"k"}',
-    DATABASE_URL: 'postgres://user:pass@localhost:5432/milev',
-    TELEGRAM_BOT_TOKEN: BOT_TOKEN,
-    SESSION_SECRET: 's'.repeat(40),
+    FIREBASE_SERVICE_ACCOUNT_JSON:
+      '{"client_email":"svc@milev-6d087.iam.gserviceaccount.com","private_key":"k"}',
   });
   assert.equal(resolveActiveStorageBackend(autoFirestoreCfg), 'firestore');
 
-  const rollbackPostgresCfg = loadConfig({
-    NODE_ENV: 'production',
-    DB_PROVIDER: 'postgres',
-    DATABASE_URL: 'postgres://user:pass@localhost:5432/milev',
-    TELEGRAM_BOT_TOKEN: BOT_TOKEN,
-    SESSION_SECRET: 's'.repeat(40),
-  });
-  assert.equal(resolveActiveStorageBackend(rollbackPostgresCfg), 'postgres');
+  const devMemoryCfg = loadConfig({ NODE_ENV: 'development' });
+  assert.equal(resolveActiveStorageBackend(devMemoryCfg), 'memory');
 
   assert.throws(
     () =>
       loadConfig({
         NODE_ENV: 'production',
         DB_PROVIDER: 'firestore',
-        TELEGRAM_BOT_TOKEN: BOT_TOKEN,
-        SESSION_SECRET: 's'.repeat(40),
       }),
     /Firebase Admin credentials/
   );
 });
 
-test('FirestoreRepository integrates with Express, reports /api/health, and supports Telegram login across Vercel <-> Render', async () => {
+test('FirestoreRepository integrates with Express, reports /api/health, and supports Firebase Auth on Vercel', async () => {
   const adapter = new FakeFirestoreAdapter();
   const repo = new FirestoreRepository(adapter);
   await Promise.all([repo.seedSystemCommunityPosts(), repo.seedSystemCommunityPosts()]);
 
+  const tokens: Record<string, VerifiedFirebaseToken> = {
+    firebase_test_token_adel_1: {
+      uid: 'fb_adel_1',
+      email: 'Adel@milev.app',
+      emailVerified: false,
+      name: 'Adel Benmaza',
+      picture: null,
+      signInProvider: 'google.com',
+      customClaims: {},
+    },
+  };
+
   const config = createFirestoreTestConfig();
-  const app = createApp({ config, repo, enableRateLimit: false });
+  const app = createApp({
+    config,
+    repo,
+    enableRateLimit: false,
+    verifyIdToken: async (idToken) => {
+      const match = tokens[idToken];
+      if (!match) throw new UnauthorizedError('INVALID_FIREBASE_TOKEN', 'Invalid token.');
+      return match;
+    },
+  });
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -330,7 +308,7 @@ test('FirestoreRepository integrates with Express, reports /api/health, and supp
   const vercelOrigin = 'https://timgad-tawny.vercel.app';
 
   try {
-    // 1. /api/health reports Firestore without leaking credentials
+    // 1. /api/health reports Firestore + Firebase Auth without leaking credentials
     const healthRes = await fetch(`${baseUrl}/api/health`);
     assert.equal(healthRes.status, 200);
     const healthText = await healthRes.text();
@@ -338,10 +316,12 @@ test('FirestoreRepository integrates with Express, reports /api/health, and supp
     const health = JSON.parse(healthText) as {
       status: string;
       storage: string;
+      authMode: string;
       database: { connected: boolean; type: string; provider: string; projectId: string };
     };
     assert.equal(health.status, 'ok');
     assert.equal(health.storage, 'firestore');
+    assert.equal(health.authMode, 'firebase-auth');
     assert.deepEqual(health.database, {
       connected: true,
       type: 'firestore',
@@ -349,49 +329,38 @@ test('FirestoreRepository integrates with Express, reports /api/health, and supp
       projectId: 'milev-6d087',
     });
 
-    // 2. First Telegram login creates user, starter balance, referral code, preferences & welcome notification
-    const initData = buildSignedInitData({
-      id: 88990011,
-      first_name: 'Adel',
-      last_name: 'Benmaza',
-      username: 'adel_milev',
-      language_code: 'ar',
-      is_premium: true,
-    });
-
-    const loginRes = await fetch(`${baseUrl}/api/auth/telegram`, {
+    // 2. First Firebase login creates user, starter balance, referral code, preferences & welcome notification
+    const loginRes = await fetch(`${baseUrl}/api/auth/session`, {
       method: 'POST',
       headers: {
         Origin: vercelOrigin,
+        Authorization: 'Bearer firebase_test_token_adel_1',
         'Content-Type': 'application/json',
-        'X-Forwarded-Proto': 'https',
       },
-      body: JSON.stringify({ initData }),
+      body: JSON.stringify({ language: 'ar' }),
     });
     assert.equal(loginRes.status, 200);
     assert.equal(loginRes.headers.get('access-control-allow-origin'), vercelOrigin);
-    assert.equal(loginRes.headers.get('access-control-allow-credentials'), 'true');
-    const setCookie = loginRes.headers.get('set-cookie') || '';
-    assert.ok(setCookie.includes('HttpOnly'));
-    assert.ok(setCookie.includes('Secure'));
-    assert.ok(setCookie.includes('SameSite=None'));
-    assert.ok(setCookie.includes('Partitioned'));
+    assert.equal(loginRes.headers.get('set-cookie'), null);
 
-    const cookie = extractCookieHeader(loginRes);
     const loginBody = (await loginRes.json()) as {
-      user: { id: string; telegramUserId: number; role: string };
+      user: { id: string; firebaseUid: string; email: string; role: string };
       preferences: { language: string; theme: string };
-      csrfToken: string;
     };
-    assert.equal(loginBody.user.telegramUserId, 88990011);
+    assert.equal(loginBody.user.firebaseUid, 'fb_adel_1');
+    assert.equal(loginBody.user.email, 'adel@milev.app');
     assert.equal(loginBody.user.role, 'pioneer');
-    assert.equal(loginBody.preferences.language, 'ar');
+    assert.equal(loginBody.preferences.language, 'en');
 
-    // 3. Returning login keeps identical user ID and updates profile without duplication
-    const login2Res = await fetch(`${baseUrl}/api/auth/telegram`, {
+    // 3. Returning login keeps identical user ID without duplication
+    const login2Res = await fetch(`${baseUrl}/api/auth/session`, {
       method: 'POST',
-      headers: { Origin: vercelOrigin, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ initData }),
+      headers: {
+        Origin: vercelOrigin,
+        Authorization: 'Bearer firebase_test_token_adel_1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
     });
     assert.equal(login2Res.status, 200);
     const login2Body = (await login2Res.json()) as { user: { id: string } };
@@ -403,15 +372,14 @@ test('FirestoreRepository integrates with Express, reports /api/health, and supp
       headers: {
         Origin: vercelOrigin,
         'Content-Type': 'application/json',
-        Cookie: cookie,
-        'X-CSRF-Token': loginBody.csrfToken,
+        Authorization: 'Bearer firebase_test_token_adel_1',
       },
       body: JSON.stringify({ theme: 'light', hideBalances: true }),
     });
     assert.equal(prefRes.status, 200);
 
     const meRes = await fetch(`${baseUrl}/api/users/me`, {
-      headers: { Origin: vercelOrigin, Cookie: cookie },
+      headers: { Origin: vercelOrigin, Authorization: 'Bearer firebase_test_token_adel_1' },
     });
     assert.equal(meRes.status, 200);
     const meBody = (await meRes.json()) as {
@@ -425,7 +393,7 @@ test('FirestoreRepository integrates with Express, reports /api/health, and supp
 
     // 5. Notifications list & mark read-all
     const notifRes = await fetch(`${baseUrl}/api/notifications`, {
-      headers: { Origin: vercelOrigin, Cookie: cookie },
+      headers: { Origin: vercelOrigin, Authorization: 'Bearer firebase_test_token_adel_1' },
     });
     assert.equal(notifRes.status, 200);
     const notifBody = (await notifRes.json()) as {
@@ -438,8 +406,7 @@ test('FirestoreRepository integrates with Express, reports /api/health, and supp
       method: 'POST',
       headers: {
         Origin: vercelOrigin,
-        Cookie: cookie,
-        'X-CSRF-Token': loginBody.csrfToken,
+        Authorization: 'Bearer firebase_test_token_adel_1',
       },
     });
     assert.equal(readAllRes.status, 200);
@@ -452,47 +419,82 @@ test('FirestoreRepository integrates with Express, reports /api/health, and supp
   }
 });
 
-test('FirestoreRepository enforces atomic rewards, referrals, transfers, community, and RBAC + audit logs', async () => {
+test('FirestoreRepository enforces atomic rewards, referrals, transfers by email/id, community, and Custom Claim RBAC', async () => {
   const adapter = new FakeFirestoreAdapter();
   const repo = new FirestoreRepository(adapter);
   await repo.seedSystemCommunityPosts();
 
+  let aliceAdminClaim = false;
+  const tokens: Record<string, VerifiedFirebaseToken> = {
+    firebase_test_token_alice_fs: {
+      uid: 'fb_alice_fs',
+      email: 'alice.fs@milev.app',
+      emailVerified: true,
+      name: 'Alice FS',
+      picture: null,
+      signInProvider: 'google.com',
+      customClaims: {},
+    },
+    firebase_test_token_bob_fs: {
+      uid: 'fb_bob_fs',
+      email: 'bob.fs@milev.app',
+      emailVerified: false,
+      name: 'Bob FS',
+      picture: null,
+      signInProvider: 'password',
+      customClaims: {},
+    },
+  };
+
   const config = createFirestoreTestConfig();
-  const app = createApp({ config, repo, enableRateLimit: false });
+  const app = createApp({
+    config,
+    repo,
+    enableRateLimit: false,
+    verifyIdToken: async (idToken) => {
+      if (idToken === 'firebase_test_token_alice_fs') {
+        return {
+          ...tokens.firebase_test_token_alice_fs,
+          customClaims: aliceAdminClaim ? { admin: true, role: 'admin' } : {},
+        };
+      }
+      const match = tokens[idToken];
+      if (!match) throw new UnauthorizedError('INVALID_FIREBASE_TOKEN', 'Invalid token.');
+      return match;
+    },
+  });
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
   const addr = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${addr.port}`;
 
-  async function signInUser(tgUser: { id: number; first_name: string; username: string }) {
-    const res = await fetch(`${baseUrl}/api/auth/telegram`, {
+  async function signInUser(token: string) {
+    const res = await fetch(`${baseUrl}/api/auth/session`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ initData: buildSignedInitData(tgUser) }),
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
     });
     assert.equal(res.status, 200);
-    const cookie = extractCookieHeader(res);
     const body = (await res.json()) as {
-      user: { id: string; role: string };
-      csrfToken: string;
+      user: { id: string; role: string; email: string };
     };
-    return { ...body, cookie };
+    return { ...body, token };
   }
 
   try {
-    const alice = await signInUser({ id: 10001, first_name: 'Alice', username: 'alice_fs' });
-    const bob = await signInUser({ id: 20002, first_name: 'Bob', username: 'bob_fs' });
+    const alice = await signInUser('firebase_test_token_alice_fs');
+    const bob = await signInUser('firebase_test_token_bob_fs');
 
     // 1. Concurrent daily bonus claims only reward once
     const [claim1, claim2] = await Promise.all([
       fetch(`${baseUrl}/api/rewards/daily-claim`, {
         method: 'POST',
-        headers: { Cookie: alice.cookie, 'X-CSRF-Token': alice.csrfToken },
+        headers: { Authorization: `Bearer ${alice.token}` },
       }),
       fetch(`${baseUrl}/api/rewards/daily-claim`, {
         method: 'POST',
-        headers: { Cookie: alice.cookie, 'X-CSRF-Token': alice.csrfToken },
+        headers: { Authorization: `Bearer ${alice.token}` },
       }),
     ]);
     assert.equal(claim1.status, 200);
@@ -507,11 +509,11 @@ test('FirestoreRepository enforces atomic rewards, referrals, transfers, communi
     const [task1, task2] = await Promise.all([
       fetch(`${baseUrl}/api/rewards/tasks/task-yt/complete`, {
         method: 'POST',
-        headers: { Cookie: alice.cookie, 'X-CSRF-Token': alice.csrfToken },
+        headers: { Authorization: `Bearer ${alice.token}` },
       }),
       fetch(`${baseUrl}/api/rewards/tasks/task-yt/complete`, {
         method: 'POST',
-        headers: { Cookie: alice.cookie, 'X-CSRF-Token': alice.csrfToken },
+        headers: { Authorization: `Bearer ${alice.token}` },
       }),
     ]);
     assert.equal(task1.status, 200);
@@ -523,7 +525,7 @@ test('FirestoreRepository enforces atomic rewards, referrals, transfers, communi
 
     // Alice started at 150 + 10 (daily) + 5 (task-yt) = 165
     const aliceBalRes = await fetch(`${baseUrl}/api/users/me/balance`, {
-      headers: { Cookie: alice.cookie },
+      headers: { Authorization: `Bearer ${alice.token}` },
     });
     assert.equal(aliceBalRes.status, 200);
     const aliceBal = (await aliceBalRes.json()) as { balance: { milevBalance: number } };
@@ -531,7 +533,7 @@ test('FirestoreRepository enforces atomic rewards, referrals, transfers, communi
 
     // 3. Referrals: Alice gets code, self-referral blocked, Bob applies Alice's code, duplicate blocked
     const aliceRefRes = await fetch(`${baseUrl}/api/referrals/me`, {
-      headers: { Cookie: alice.cookie },
+      headers: { Authorization: `Bearer ${alice.token}` },
     });
     assert.equal(aliceRefRes.status, 200);
     const aliceRef = (await aliceRefRes.json()) as {
@@ -542,8 +544,7 @@ test('FirestoreRepository enforces atomic rewards, referrals, transfers, communi
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Cookie: alice.cookie,
-        'X-CSRF-Token': alice.csrfToken,
+        Authorization: `Bearer ${alice.token}`,
       },
       body: JSON.stringify({ referralCode: aliceRef.summary.referralCode }),
     });
@@ -553,8 +554,7 @@ test('FirestoreRepository enforces atomic rewards, referrals, transfers, communi
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Cookie: bob.cookie,
-        'X-CSRF-Token': bob.csrfToken,
+        Authorization: `Bearer ${bob.token}`,
       },
       body: JSON.stringify({ referralCode: aliceRef.summary.referralCode }),
     });
@@ -570,8 +570,7 @@ test('FirestoreRepository enforces atomic rewards, referrals, transfers, communi
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Cookie: bob.cookie,
-        'X-CSRF-Token': bob.csrfToken,
+        Authorization: `Bearer ${bob.token}`,
       },
       body: JSON.stringify({ referralCode: aliceRef.summary.referralCode }),
     });
@@ -583,25 +582,24 @@ test('FirestoreRepository enforces atomic rewards, referrals, transfers, communi
     assert.equal(bobApplyAgainBody.alreadyApplied, true);
     assert.equal(bobApplyAgainBody.balance.milevBalance, 175);
 
-    // 4. Transfers: validation, insufficient balance, atomic transfer, idempotencyKey deduplication
+    // 4. Transfers: validation, insufficient balance, atomic transfer by email, idempotencyKey deduplication
     const badTransferRes = await fetch(`${baseUrl}/api/users/me/transfers`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Cookie: alice.cookie,
-        'X-CSRF-Token': alice.csrfToken,
+        Authorization: `Bearer ${alice.token}`,
       },
       body: JSON.stringify({
-        recipient: '@bob_fs',
+        recipient: 'bob.fs@milev.app',
         amount: 99999,
         idempotencyKey: 'tx-too-large-1',
       }),
     });
     assert.equal(badTransferRes.status, 400);
 
-    // Alice has 165 + 25 (referral) = 190. Transfer 40 to @bob_fs -> Alice 150, Bob 215
+    // Alice has 165 + 25 (referral) = 190. Transfer 40 to bob.fs@milev.app -> Alice 150, Bob 215
     const txPayload = {
-      recipient: '@bob_fs',
+      recipient: 'bob.fs@milev.app',
       amount: 40,
       idempotencyKey: 'tx-alice-to-bob-001',
     };
@@ -609,8 +607,7 @@ test('FirestoreRepository enforces atomic rewards, referrals, transfers, communi
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Cookie: alice.cookie,
-        'X-CSRF-Token': alice.csrfToken,
+        Authorization: `Bearer ${alice.token}`,
       },
       body: JSON.stringify(txPayload),
     });
@@ -627,8 +624,7 @@ test('FirestoreRepository enforces atomic rewards, referrals, transfers, communi
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Cookie: alice.cookie,
-        'X-CSRF-Token': alice.csrfToken,
+        Authorization: `Bearer ${alice.token}`,
       },
       body: JSON.stringify(txPayload),
     });
@@ -645,17 +641,16 @@ test('FirestoreRepository enforces atomic rewards, referrals, transfers, communi
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Cookie: alice.cookie,
-        'X-CSRF-Token': alice.csrfToken,
+        Authorization: `Bearer ${alice.token}`,
       },
-      body: JSON.stringify({ content: 'Cloud Firestore migration active!' }),
+      body: JSON.stringify({ content: 'Cloud Firestore consolidated cleanly!' }),
     });
     assert.equal(postRes.status, 201);
     const { post } = (await postRes.json()) as { post: { id: string } };
 
     const likeRes = await fetch(`${baseUrl}/api/community/posts/${post.id}/like`, {
       method: 'POST',
-      headers: { Cookie: bob.cookie, 'X-CSRF-Token': bob.csrfToken },
+      headers: { Authorization: `Bearer ${bob.token}` },
     });
     assert.equal(likeRes.status, 200);
     const likeBody = (await likeRes.json()) as { likedByMe: boolean; likesCount: number };
@@ -665,31 +660,37 @@ test('FirestoreRepository enforces atomic rewards, referrals, transfers, communi
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Cookie: bob.cookie,
-        'X-CSRF-Token': bob.csrfToken,
+        Authorization: `Bearer ${bob.token}`,
       },
       body: JSON.stringify({ text: 'Verified end-to-end!' }),
     });
     assert.equal(commentRes.status, 201);
 
-    // 6. RBAC: non-admin pioneer rejected with 403, promoted admin succeeds and records audit log
+    // 6. RBAC: non-admin pioneer rejected with 403; DB admin WITHOUT Custom Claim rejected 403;
+    //    admin WITH Custom Claim succeeds and records audit log
     const nonAdminRes = await fetch(`${baseUrl}/api/admin/config`, {
-      headers: { Cookie: alice.cookie },
+      headers: { Authorization: `Bearer ${alice.token}` },
     });
     assert.equal(nonAdminRes.status, 403);
 
-    // Promote Alice in authoritative Firestore document
     const rawUsers = adapter.rawDocsSnapshot();
     const aliceDoc = rawUsers.get(`users/${alice.user.id}`);
     assert.ok(aliceDoc);
     aliceDoc.role = 'admin';
 
+    const dbOnlyAdminRes = await fetch(`${baseUrl}/api/admin/config`, {
+      headers: { Authorization: `Bearer ${alice.token}` },
+    });
+    assert.equal(dbOnlyAdminRes.status, 403);
+    const dbOnlyErr = (await dbOnlyAdminRes.json()) as { error: { code: string } };
+    assert.equal(dbOnlyErr.error.code, 'ADMIN_CLAIM_REQUIRED');
+
+    aliceAdminClaim = true;
     const adminPatchRes = await fetch(`${baseUrl}/api/admin/config`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        Cookie: alice.cookie,
-        'X-CSRF-Token': alice.csrfToken,
+        Authorization: `Bearer ${alice.token}`,
       },
       body: JSON.stringify({ dailyBonusMilev: 20, dailyBonusXp: 50 }),
     });
@@ -701,7 +702,7 @@ test('FirestoreRepository enforces atomic rewards, referrals, transfers, communi
     assert.equal(adminConfigBody.config.updatedByUserId, alice.user.id);
 
     const auditRes = await fetch(`${baseUrl}/api/admin/audit-logs`, {
-      headers: { Cookie: alice.cookie },
+      headers: { Authorization: `Bearer ${alice.token}` },
     });
     assert.equal(auditRes.status, 200);
     const auditBody = (await auditRes.json()) as {
@@ -716,7 +717,7 @@ test('FirestoreRepository enforces atomic rewards, referrals, transfers, communi
   }
 });
 
-test('apiClient builds same-origin Vercel Serverless URLs in production for all migrated routes', () => {
+test('apiClient builds same-origin Vercel Serverless URLs in production', () => {
   const prodBase = resolveApiBaseUrl({ PROD: true });
   assert.equal(prodBase, '');
   assert.equal(buildApiUrl('/api/users/me/transfers', prodBase), '/api/users/me/transfers');

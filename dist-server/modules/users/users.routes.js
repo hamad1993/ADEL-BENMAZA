@@ -12,8 +12,6 @@ const transferBodySchema = z
     .strict();
 export function createUsersRouter(deps) {
     const router = Router();
-    const csrfMiddleware = deps.requireCsrf ?? ((_req, _res, next) => next());
-    const verifiedEmailMiddleware = deps.requireVerifiedEmail ?? ((_req, _res, next) => next());
     router.get('/me', deps.requireAuth, async (req, res, next) => {
         try {
             const user = req.auth.user;
@@ -60,7 +58,7 @@ export function createUsersRouter(deps) {
             next(err);
         }
     });
-    router.post('/me/transfers', deps.requireAuth, verifiedEmailMiddleware, csrfMiddleware, validateBody(transferBodySchema), async (req, res, next) => {
+    router.post('/me/transfers', deps.requireAuth, validateBody(transferBodySchema), async (req, res, next) => {
         try {
             if (!deps.repo.transferMilev) {
                 throw new NotFoundError('FEATURE_UNAVAILABLE', 'Transfers are not enabled on this store.');

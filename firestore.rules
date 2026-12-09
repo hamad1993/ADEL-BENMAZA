@@ -6,7 +6,7 @@ service cloud.firestore {
     // MILEV uses Firebase Authentication ID Tokens verified server-side on Vercel Serverless
     // Functions via Firebase Admin SDK. Direct client SDK access to Cloud Firestore documents
     // is completely blocked so Web API keys cannot read PII or mutate balances, roles,
-    // rewards, sessions, referrals, recovery codes, system config, or audit logs.
+    // rewards, referrals, system config, or audit logs.
     match /{document=**} {
       allow read, write: if false;
     }
@@ -36,33 +36,8 @@ service cloud.firestore {
       allow list: if false;
     }
 
-    match /legacy_recovery_codes/{codeHash} {
-      allow get, create, update, delete: if isValidId(codeHash) && false;
-      allow list: if false;
-    }
-
-    match /telegram_users/{telegramUserId} {
-      allow get, create, update, delete: if isValidId(telegramUserId) && false;
-      allow list: if false;
-    }
-
-    match /usernames/{username} {
-      allow get, create, update, delete: if isValidId(username) && false;
-      allow list: if false;
-    }
-
     match /user_preferences/{userId} {
       allow get, create, update, delete: if isValidId(userId) && false;
-      allow list: if false;
-    }
-
-    match /user_sessions/{tokenHash} {
-      allow get, create, update, delete: if isValidId(tokenHash) && false;
-      allow list: if false;
-    }
-
-    match /session_ids/{sessionId} {
-      allow get, create, update, delete: if isValidId(sessionId) && false;
       allow list: if false;
     }
 

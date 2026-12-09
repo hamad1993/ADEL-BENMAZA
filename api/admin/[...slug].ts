@@ -4,11 +4,7 @@ import {
   MethodNotAllowedError,
   NotFoundError,
 } from '../../backend/src/utils/errors.js';
-import {
-  assertAdminAuth,
-  assertCookieCsrfIfApplicable,
-  authenticateServerlessRequest,
-} from '../_lib/auth.js';
+import { assertAdminAuth, authenticateServerlessRequest } from '../_lib/auth.js';
 import { getServerlessRuntime } from '../_lib/firebase.js';
 import {
   applyCorsAndPreflight,
@@ -36,12 +32,6 @@ const updateSystemConfigSchema = z
 const updateUserRoleSchema = z
   .object({
     role: z.enum(['pioneer', 'admin']),
-  })
-  .strict();
-
-const issueRecoveryCodeSchema = z
-  .object({
-    targetUserIdOrTelegramId: z.string().trim().min(1).max(128),
   })
   .strict();
 
@@ -82,7 +72,6 @@ export default async function handler(
       }
 
       if (req.method === 'PATCH') {
-        assertCookieCsrfIfApplicable(req, auth, runtime.config.sessionSecret);
         if (!runtime.repo.updateSystemConfig) {
           throw new NotFoundError(
             'FEATURE_UNAVAILABLE',
@@ -106,7 +95,6 @@ export default async function handler(
 
       const auth = await authenticateServerlessRequest(req, runtime);
       assertAdminAuth(auth);
-      assertCookieCsrfIfApplicable(req, auth, runtime.config.sessionSecret);
 
       if (!runtime.repo.updateUserRole) {
         throw new NotFoundError(
@@ -129,32 +117,6 @@ export default async function handler(
       }
 
       sendJson(res, 200, { user: updatedUser });
-      return;
-    }
-
-    // POST /api/admin/legacy-recovery-codes
-    if (segments.length === 1 && segments[0] === 'legacy-recovery-codes') {
-      if (req.method !== 'POST') {
-        throw new MethodNotAllowedError('METHOD_NOT_ALLOWED', 'Method not allowed.');
-      }
-
-      const auth = await authenticateServerlessRequest(req, runtime);
-      assertAdminAuth(auth);
-      assertCookieCsrfIfApplicable(req, auth, runtime.config.sessionSecret);
-
-      if (!runtime.repo.issueLegacyRecoveryCode) {
-        throw new NotFoundError(
-          'FEATURE_UNAVAILABLE',
-          'Legacy recovery code issuance is not supported on this store.'
-        );
-      }
-
-      const { targetUserIdOrTelegramId } = await readJsonBody(req, issueRecoveryCodeSchema);
-      const issued = await runtime.repo.issueLegacyRecoveryCode(
-        auth.user.id,
-        targetUserIdOrTelegramId
-      );
-      sendJson(res, 201, issued);
       return;
     }
 

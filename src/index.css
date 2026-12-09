@@ -16,7 +16,7 @@
 
   body {
     margin: 0;
-    min-height: var(--tg-viewport-height);
+    min-height: var(--app-viewport-height);
     background-color: var(--milev-bg-canvas);
     color: var(--milev-text-primary);
     overflow-x: hidden;
@@ -36,13 +36,13 @@
   text-wrap: balance;
 }
 
-/* Safe area helpers for Telegram & Android devices */
+/* Safe area helpers for mobile and PWA viewports */
 .pt-safe {
-  padding-top: max(var(--tg-safe-top), 0px);
+  padding-top: max(var(--app-safe-top), 0px);
 }
 
 .pb-safe {
-  padding-bottom: max(var(--tg-safe-bottom), 0px);
+  padding-bottom: max(var(--app-safe-bottom), 0px);
 }
 
 /* Battery saver / Reduced motion mode for mid-range Android performance */

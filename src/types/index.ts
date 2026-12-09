@@ -11,46 +11,24 @@ export interface NavigateOptions {
   exploreSection?: 'modules' | 'roadmap';
 }
 
-export interface TelegramWebAppUser {
-  id: number;
-  first_name: string;
-  last_name?: string;
-  username?: string;
-  language_code?: string;
-  is_premium?: boolean;
-}
-
 export type BackendAuthStatus =
   | 'loading'
   | 'authenticated'
-  | 'email_unverified'
   | 'unauthenticated'
   | 'error'
   | 'dev_demo_fallback';
 
-export interface TelegramAuthState {
-  isInsideTelegram: boolean;
+export interface AuthSessionState {
   isServerVerified: boolean;
-  verificationMode:
-    | 'server_verified'
-    | 'unverified_telegram_init_data'
-    | 'development_fallback'
-    | 'auth_error';
-  rawInitDataPresent: boolean;
+  verificationMode: 'server_verified' | 'development_fallback' | 'auth_error';
   displayUser: {
     displayName: string;
     handle: string;
     isPremiumDemo: boolean;
-    sourceLabelKey:
-      | 'firebaseGoogleSource'
-      | 'firebaseEmailSource'
-      | 'telegramSource'
-      | 'fallbackSource';
+    sourceLabelKey: 'firebaseGoogleSource' | 'firebaseEmailSource' | 'fallbackSource';
     email?: string | null;
     emailVerified?: boolean | null;
     authProvider?: string;
-    telegramLinked?: boolean;
-    legacyLinkedAt?: string | null;
     role?: string;
   };
 }

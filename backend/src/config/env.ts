@@ -1,25 +1,19 @@
-import crypto from 'node:crypto';
 import { z } from 'zod';
 
 export type NodeEnv = 'development' | 'test' | 'production';
-export type DbProvider = 'auto' | 'firestore' | 'postgres' | 'memory';
+export type DbProvider = 'auto' | 'firestore' | 'memory';
 
 export interface AppConfig {
   nodeEnv: NodeEnv;
   port: number;
   appOrigins: string[];
   dbProvider: DbProvider;
-  databaseUrl: string | null;
   firebaseProjectId: string;
   firebaseDatabaseId: string | null;
   firebaseServiceAccountJson: string | null;
   firebaseClientEmail: string | null;
   firebasePrivateKey: string | null;
   firebaseUseAdc: boolean;
-  telegramBotToken: string | null;
-  sessionSecret: string;
-  initDataMaxAgeSeconds: number;
-  sessionTtlHours: number;
   trustProxy: boolean;
 }
 
@@ -28,22 +22,17 @@ export const DEFAULT_FIREBASE_PROJECT_ID = 'milev-6d087';
 
 const rawEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   APP_ORIGIN: z.string().optional(),
   FRONTEND_URL: z.string().optional(),
   APP_URL: z.string().optional(),
-  DB_PROVIDER: z.enum(['auto', 'firestore', 'postgres', 'memory']).default('auto'),
-  DATABASE_URL: z.string().optional(),
+  DB_PROVIDER: z.enum(['auto', 'firestore', 'memory']).default('auto'),
   FIREBASE_PROJECT_ID: z.string().optional(),
   FIREBASE_DATABASE_ID: z.string().optional(),
   FIREBASE_SERVICE_ACCOUNT_JSON: z.string().optional(),
   FIREBASE_CLIENT_EMAIL: z.string().optional(),
   FIREBASE_PRIVATE_KEY: z.string().optional(),
   GOOGLE_APPLICATION_CREDENTIALS: z.string().optional(),
-  TELEGRAM_BOT_TOKEN: z.string().optional(),
-  SESSION_SECRET: z.string().optional(),
-  INIT_DATA_MAX_AGE_SECONDS: z.coerce.number().int().min(30).max(86400).default(300),
-  SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(168),
   TRUST_PROXY: z.enum(['true', 'false', '1', '0']).optional(),
 });
 
@@ -108,18 +97,14 @@ export function resolveActiveStorageBackend(
     AppConfig,
     | 'nodeEnv'
     | 'dbProvider'
-    | 'databaseUrl'
     | 'firebaseServiceAccountJson'
     | 'firebaseClientEmail'
     | 'firebasePrivateKey'
     | 'firebaseUseAdc'
   >
-): 'firestore' | 'postgres' | 'memory' {
+): 'firestore' | 'memory' {
   if (config.dbProvider === 'firestore') {
     return 'firestore';
-  }
-  if (config.dbProvider === 'postgres') {
-    return 'postgres';
   }
   if (config.dbProvider === 'memory') {
     return 'memory';
@@ -128,9 +113,6 @@ export function resolveActiveStorageBackend(
   if (hasFirebaseAdminCredentials(config)) {
     return 'firestore';
   }
-  if (config.databaseUrl) {
-    return 'postgres';
-  }
   return 'memory';
 }
 
@@ -138,7 +120,6 @@ export function loadConfig(envSource: NodeJS.ProcessEnv = process.env): AppConfi
   const parsed = rawEnvSchema.parse(envSource);
   const nodeEnv = parsed.NODE_ENV;
 
-  const databaseUrl = parsed.DATABASE_URL?.trim() || null;
   const firebaseProjectId = parsed.FIREBASE_PROJECT_ID?.trim() || DEFAULT_FIREBASE_PROJECT_ID;
   const rawDbId = parsed.FIREBASE_DATABASE_ID?.trim() || '';
   const firebaseDatabaseId = rawDbId && rawDbId !== '(default)' ? rawDbId : null;
@@ -147,9 +128,6 @@ export function loadConfig(envSource: NodeJS.ProcessEnv = process.env): AppConfi
   const rawPrivateKey = parsed.FIREBASE_PRIVATE_KEY?.trim() || '';
   const firebasePrivateKey = rawPrivateKey ? rawPrivateKey.replace(/\\n/g, '\n') : null;
   const firebaseUseAdc = Boolean(parsed.GOOGLE_APPLICATION_CREDENTIALS?.trim());
-
-  const telegramBotToken = parsed.TELEGRAM_BOT_TOKEN?.trim() || null;
-  const rawSessionSecret = parsed.SESSION_SECRET?.trim() || '';
 
   const appOrigins = parseOrigins(
     parsed.APP_ORIGIN,
@@ -161,7 +139,6 @@ export function loadConfig(envSource: NodeJS.ProcessEnv = process.env): AppConfi
   const selectedBackend = resolveActiveStorageBackend({
     nodeEnv,
     dbProvider: parsed.DB_PROVIDER,
-    databaseUrl,
     firebaseServiceAccountJson,
     firebaseClientEmail,
     firebasePrivateKey,
@@ -169,16 +146,12 @@ export function loadConfig(envSource: NodeJS.ProcessEnv = process.env): AppConfi
   });
 
   if (nodeEnv === 'production') {
-    if (selectedBackend === 'memory') {
+    if (selectedBackend !== 'firestore') {
       throw new Error(
-        'Production configuration error: DATABASE_URL is required unless Firebase Admin credentials are configured.'
+        'Production configuration error: Cloud Firestore is required in production.'
       );
     }
-    if (selectedBackend === 'postgres' && !databaseUrl) {
-      throw new Error('Production configuration error: DATABASE_URL is required.');
-    }
     if (
-      selectedBackend === 'firestore' &&
       !hasFirebaseAdminCredentials({
         firebaseServiceAccountJson,
         firebaseClientEmail,
@@ -187,12 +160,7 @@ export function loadConfig(envSource: NodeJS.ProcessEnv = process.env): AppConfi
       })
     ) {
       throw new Error(
-        'Production configuration error: Firebase Admin credentials (FIREBASE_SERVICE_ACCOUNT_JSON or FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY or GOOGLE_APPLICATION_CREDENTIALS) are required for Firestore.'
-      );
-    }
-    if (rawSessionSecret.length > 0 && rawSessionSecret.length < 32) {
-      throw new Error(
-        'Production configuration error: SESSION_SECRET must be at least 32 characters when set.'
+        'Production configuration error: Firebase Admin credentials (FIREBASE_SERVICE_ACCOUNT_JSON or FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY or GOOGLE_APPLICATION_CREDENTIALS) are required.'
       );
     }
     if (appOrigins.length === 0) {
@@ -200,28 +168,17 @@ export function loadConfig(envSource: NodeJS.ProcessEnv = process.env): AppConfi
     }
   }
 
-  // Generate an ephemeral secret when SESSION_SECRET is unset (Firebase Bearer tokens do not use cookie signing).
-  const sessionSecret =
-    rawSessionSecret.length >= 32
-      ? rawSessionSecret
-      : crypto.randomBytes(32).toString('hex');
-
   return {
     nodeEnv,
     port: parsed.PORT,
     appOrigins,
     dbProvider: parsed.DB_PROVIDER,
-    databaseUrl,
     firebaseProjectId,
     firebaseDatabaseId,
     firebaseServiceAccountJson,
     firebaseClientEmail,
     firebasePrivateKey,
     firebaseUseAdc,
-    telegramBotToken,
-    sessionSecret,
-    initDataMaxAgeSeconds: parsed.INIT_DATA_MAX_AGE_SECONDS,
-    sessionTtlHours: parsed.SESSION_TTL_HOURS,
     trustProxy: parsed.TRUST_PROXY === 'true' || parsed.TRUST_PROXY === '1' || nodeEnv === 'production',
   };
 }

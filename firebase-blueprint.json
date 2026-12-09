@@ -2,17 +2,15 @@
   "entities": {
     "User": {
       "title": "User",
-      "description": "Verified MILEV pioneer profile linked to Firebase Auth (and optional legacy Telegram account), server-controlled RBAC role, referral code, and authoritative MILEV balance.",
+      "description": "Verified MILEV pioneer profile authenticated via Firebase Auth, server-controlled RBAC role, referral code, and authoritative MILEV balance.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "format": "uuid", "maxLength": 64 },
         "firebaseUid": { "type": "string", "maxLength": 128 },
-        "telegramUserId": { "type": "number" },
         "email": { "type": "string", "maxLength": 256 },
         "emailVerified": { "type": "boolean" },
-        "authProvider": { "type": "string", "enum": ["google", "password", "telegram"] },
+        "authProvider": { "type": "string", "enum": ["google.com", "password"] },
         "photoUrl": { "type": "string", "maxLength": 512 },
-        "legacyLinkedAt": { "type": "string", "format": "date-time" },
         "username": { "type": "string", "maxLength": 64 },
         "firstName": { "type": "string", "maxLength": 128 },
         "lastName": { "type": "string", "maxLength": 128 },
@@ -42,44 +40,6 @@
       },
       "required": ["userId", "firebaseUid", "updatedAt"]
     },
-    "LegacyRecoveryCode": {
-      "title": "LegacyRecoveryCode",
-      "description": "Hashed one-time recovery code binding an older Telegram MILEV user to an authenticated Firebase account.",
-      "type": "object",
-      "properties": {
-        "codeHash": { "type": "string", "maxLength": 128 },
-        "legacyUserId": { "type": "string", "format": "uuid", "maxLength": 64 },
-        "telegramUserId": { "type": "number" },
-        "createdByAdminUserId": { "type": "string", "maxLength": 64 },
-        "expiresAt": { "type": "string", "format": "date-time" },
-        "redeemedAt": { "type": "string", "format": "date-time" },
-        "redeemedByFirebaseUid": { "type": "string", "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["codeHash", "legacyUserId", "createdByAdminUserId", "expiresAt", "createdAt"]
-    },
-    "TelegramUserIndex": {
-      "title": "TelegramUserIndex",
-      "description": "O(1) lookup mapping Telegram numeric user ID to internal MILEV user UUID.",
-      "type": "object",
-      "properties": {
-        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
-        "telegramUserId": { "type": "number" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["userId", "telegramUserId", "updatedAt"]
-    },
-    "UsernameIndex": {
-      "title": "UsernameIndex",
-      "description": "O(1) lookup mapping normalized lowercase Telegram handle to internal MILEV user UUID.",
-      "type": "object",
-      "properties": {
-        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
-        "username": { "type": "string", "maxLength": 64 },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["userId", "username", "updatedAt"]
-    },
     "UserPreferences": {
       "title": "UserPreferences",
       "description": "Persisted user interface theme, language, notification, and privacy preferences.",
@@ -95,36 +55,6 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "theme", "language", "notificationsEnabled", "soundEnabled", "batterySaver", "hideBalances", "updatedAt"]
-    },
-    "UserSession": {
-      "title": "UserSession",
-      "description": "Hashed server-managed HTTP-only session and CSRF state.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "format": "uuid", "maxLength": 64 },
-        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
-        "tokenHash": { "type": "string", "maxLength": 128 },
-        "csrfTokenHash": { "type": "string", "maxLength": 128 },
-        "userAgent": { "type": "string", "maxLength": 256 },
-        "ipHash": { "type": "string", "maxLength": 128 },
-        "expiresAt": { "type": "string", "format": "date-time" },
-        "revokedAt": { "type": "string", "format": "date-time" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "lastSeenAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "userId", "tokenHash", "csrfTokenHash", "expiresAt", "createdAt", "lastSeenAt"]
-    },
-    "SessionIdIndex": {
-      "title": "SessionIdIndex",
-      "description": "O(1) mapping from session UUID to hashed token document ID for touch/revocation.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "format": "uuid", "maxLength": 64 },
-        "tokenHash": { "type": "string", "maxLength": 128 },
-        "userId": { "type": "string", "format": "uuid", "maxLength": 64 },
-        "createdAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["id", "tokenHash", "userId", "createdAt"]
     },
     "RewardProgress": {
       "title": "RewardProgress",
@@ -309,29 +239,9 @@
       "schema": { "$ref": "#/entities/FirebaseUserIndex" },
       "description": "Firebase Auth UID to internal user UUID index."
     },
-    "/legacy_recovery_codes/{codeHash}": {
-      "schema": { "$ref": "#/entities/LegacyRecoveryCode" },
-      "description": "One-time cryptographic recovery codes for linking legacy Telegram MILEV accounts."
-    },
-    "/telegram_users/{telegramUserId}": {
-      "schema": { "$ref": "#/entities/TelegramUserIndex" },
-      "description": "Telegram ID to internal user UUID index."
-    },
-    "/usernames/{username}": {
-      "schema": { "$ref": "#/entities/UsernameIndex" },
-      "description": "Normalized Telegram username lookup index."
-    },
     "/user_preferences/{userId}": {
       "schema": { "$ref": "#/entities/UserPreferences" },
       "description": "User UI theme, language, and notification settings."
-    },
-    "/user_sessions/{tokenHash}": {
-      "schema": { "$ref": "#/entities/UserSession" },
-      "description": "Server-only hashed session records."
-    },
-    "/session_ids/{sessionId}": {
-      "schema": { "$ref": "#/entities/SessionIdIndex" },
-      "description": "Server-only session ID lookup index."
     },
     "/reward_progress/{userId}": {
       "schema": { "$ref": "#/entities/RewardProgress" },

@@ -4,11 +4,7 @@ import {
   MethodNotAllowedError,
   NotFoundError,
 } from '../../backend/src/utils/errors.js';
-import {
-  assertCookieCsrfIfApplicable,
-  assertVerifiedEmail,
-  authenticateServerlessRequest,
-} from '../_lib/auth.js';
+import { authenticateServerlessRequest } from '../_lib/auth.js';
 import { getServerlessRuntime } from '../_lib/firebase.js';
 import {
   applyCorsAndPreflight,
@@ -59,8 +55,6 @@ export default async function handler(
 
       if (req.method === 'POST') {
         const auth = await authenticateServerlessRequest(req, runtime);
-        assertVerifiedEmail(auth);
-        assertCookieCsrfIfApplicable(req, auth, runtime.config.sessionSecret);
         const { content } = await readJsonBody(req, createPostSchema);
         const post = await runtime.repo.createCommunityPost(auth.user.id, content);
         sendJson(res, 201, { post });
@@ -76,8 +70,6 @@ export default async function handler(
       }
 
       const auth = await authenticateServerlessRequest(req, runtime);
-      assertVerifiedEmail(auth);
-      assertCookieCsrfIfApplicable(req, auth, runtime.config.sessionSecret);
 
       const parsedId = uuidParamSchema.safeParse(segments[1]);
       if (!parsedId.success) {
@@ -95,8 +87,6 @@ export default async function handler(
       }
 
       const auth = await authenticateServerlessRequest(req, runtime);
-      assertVerifiedEmail(auth);
-      assertCookieCsrfIfApplicable(req, auth, runtime.config.sessionSecret);
 
       const parsedId = uuidParamSchema.safeParse(segments[1]);
       if (!parsedId.success) {

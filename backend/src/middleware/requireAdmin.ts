@@ -2,11 +2,8 @@ import type { NextFunction, Request, Response } from 'express';
 import { ForbiddenError, UnauthorizedError } from '../utils/errors.js';
 
 export function isAuthorizedAdminContext(auth: NonNullable<Request['auth']>): boolean {
-  if (auth.authType === 'firebase') {
-    const claims = auth.customClaims;
-    return Boolean(claims && (claims.admin === true || claims.role === 'admin'));
-  }
-  return auth.user.role === 'admin';
+  const claims = auth.customClaims;
+  return Boolean(claims && (claims.admin === true || claims.role === 'admin'));
 }
 
 export function createRequireAdminMiddleware() {
@@ -17,7 +14,7 @@ export function createRequireAdminMiddleware() {
     }
 
     if (!isAuthorizedAdminContext(req.auth)) {
-      next(new ForbiddenError('ADMIN_REQUIRED', 'Administrator privileges are required.'));
+      next(new ForbiddenError('ADMIN_CLAIM_REQUIRED', 'Firebase administrator custom claim is required.'));
       return;
     }
 

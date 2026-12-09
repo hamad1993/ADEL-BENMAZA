@@ -3,19 +3,17 @@ export type LanguagePreference = 'en' | 'fr' | 'ar';
 
 export interface UserRecord {
   id: string;
-  firebaseUid?: string | null;
-  telegramUserId: number | null;
+  firebaseUid: string;
   username: string | null;
-  email?: string | null;
-  emailVerified?: boolean;
-  authProvider?: string | null;
-  photoUrl?: string | null;
+  email: string | null;
+  emailVerified: boolean;
+  authProvider: string | null;
+  photoUrl: string | null;
   firstName: string;
   lastName: string | null;
   languageCode: string | null;
   isPremium: boolean;
   role: string;
-  legacyLinkedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string;
@@ -30,19 +28,6 @@ export interface UserPreferencesRecord {
   batterySaver: boolean;
   hideBalances: boolean;
   updatedAt: string;
-}
-
-export interface SessionRecord {
-  id: string;
-  userId: string;
-  tokenHash: string;
-  csrfTokenHash: string;
-  userAgent: string | null;
-  ipHash: string | null;
-  expiresAt: string;
-  revokedAt: string | null;
-  createdAt: string;
-  lastSeenAt: string;
 }
 
 export type ActivityEventType = 'receive' | 'send' | 'reward' | 'swap' | 'marketplace';
@@ -175,22 +160,6 @@ export interface AdminAuditLogRecord {
   createdAt: string;
 }
 
-export interface LegacyRecoveryCodeIssueResult {
-  code: string;
-  codeHash: string;
-  targetUserId: string;
-  telegramUserId: number;
-  expiresAt: string;
-}
-
-export interface LinkLegacyAccountResult {
-  linked: boolean;
-  alreadyLinked: boolean;
-  user: UserRecord;
-  preferences: UserPreferencesRecord;
-  milevBalance: number;
-}
-
 export interface UpsertFirebaseUserInput {
   firebaseUid: string;
   email: string | null;
@@ -207,30 +176,6 @@ export interface UpsertFirebaseUserResult {
   isNewUser: boolean;
 }
 
-export interface UpsertTelegramUserInput {
-  telegramUserId: number;
-  username: string | null;
-  firstName: string;
-  lastName: string | null;
-  languageCode: string | null;
-  isPremium: boolean;
-}
-
-export interface UpsertTelegramUserResult {
-  user: UserRecord;
-  preferences: UserPreferencesRecord;
-  isNewUser: boolean;
-}
-
-export interface CreateSessionInput {
-  userId: string;
-  tokenHash: string;
-  csrfTokenHash: string;
-  userAgent: string | null;
-  ipHash: string | null;
-  expiresAt: Date;
-}
-
 export interface UpdatePreferencesInput {
   theme?: ThemePreference;
   language?: LanguagePreference;
@@ -241,27 +186,10 @@ export interface UpdatePreferencesInput {
 }
 
 export interface MilevRepository {
-  readonly kind: 'firestore' | 'postgres' | 'memory';
+  readonly kind: 'firestore' | 'memory';
   healthCheck(): Promise<boolean>;
-  upsertFirebaseUser?(input: UpsertFirebaseUserInput): Promise<UpsertFirebaseUserResult>;
-  issueLegacyRecoveryCode?(
-    actorUserId: string,
-    targetUserIdOrTelegramId: string | number,
-    ttlMinutes?: number
-  ): Promise<LegacyRecoveryCodeIssueResult>;
-  linkLegacyTelegramAccount?(
-    firebaseUid: string,
-    proof: { recoveryCode?: string; verifiedTelegramUserId?: number }
-  ): Promise<LinkLegacyAccountResult>;
-  upsertTelegramUser(input: UpsertTelegramUserInput): Promise<UpsertTelegramUserResult>;
+  upsertFirebaseUser(input: UpsertFirebaseUserInput): Promise<UpsertFirebaseUserResult>;
   getUserById(userId: string): Promise<UserRecord | null>;
-  createSession(input: CreateSessionInput): Promise<SessionRecord>;
-  findActiveSessionByTokenHash(tokenHash: string): Promise<{
-    session: SessionRecord;
-    user: UserRecord;
-  } | null>;
-  touchSession(sessionId: string): Promise<void>;
-  revokeSession(sessionId: string): Promise<void>;
   getPreferences(userId: string): Promise<UserPreferencesRecord>;
   updatePreferences(userId: string, patch: UpdatePreferencesInput): Promise<UserPreferencesRecord>;
   listActivityForUser(userId: string, limit?: number): Promise<ActivityEventRecord[]>;
@@ -306,7 +234,12 @@ export interface MilevRepository {
   getSystemConfig?(): Promise<SystemConfigRecord>;
   updateSystemConfig?(
     actorUserId: string,
-    patch: Partial<Pick<SystemConfigRecord, 'maintenanceMode' | 'dailyBonusMilev' | 'dailyBonusXp' | 'referralRewardMilev'>>
+    patch: Partial<
+      Pick<
+        SystemConfigRecord,
+        'maintenanceMode' | 'dailyBonusMilev' | 'dailyBonusXp' | 'referralRewardMilev'
+      >
+    >
   ): Promise<SystemConfigRecord>;
   updateUserRole?(
     actorUserId: string,

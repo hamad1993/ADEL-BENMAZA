@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
 import type { AppConfig } from '../src/config/env.js';
 import { DevMemoryRepository } from '../src/database/devMemoryRepository.js';
+import type { VerifiedFirebaseToken } from '../src/database/firebaseAdmin.js';
 import type { MilevRepository } from '../src/database/types.js';
-import { signTelegramInitDataForTest } from '../src/security/telegramAuth.js';
-
-const SYNTHETIC_BOT_TOKEN = '987654321:TEST_BOT_TOKEN_INTEGRATION_ONLY';
+import { UnauthorizedError } from '../src/utils/errors.js';
 
 function createTestConfig(): AppConfig {
   return {
@@ -16,24 +14,33 @@ function createTestConfig(): AppConfig {
     port: 0,
     appOrigins: ['http://localhost:3000'],
     dbProvider: 'auto',
-    databaseUrl: null,
     firebaseProjectId: 'milev-6d087',
     firebaseDatabaseId: null,
     firebaseServiceAccountJson: null,
     firebaseClientEmail: null,
     firebasePrivateKey: null,
     firebaseUseAdc: false,
-    telegramBotToken: SYNTHETIC_BOT_TOKEN,
-    sessionSecret: crypto.randomBytes(32).toString('hex'),
-    initDataMaxAgeSeconds: 300,
-    sessionTtlHours: 24,
     trustProxy: false,
   };
 }
 
-async function startTestServer(repo: MilevRepository = new DevMemoryRepository()) {
+async function startTestServer(
+  repo: MilevRepository = new DevMemoryRepository(),
+  tokens: Record<string, VerifiedFirebaseToken> = {}
+) {
   const config = createTestConfig();
-  const app = createApp({ config, repo, enableRateLimit: false });
+  const app = createApp({
+    config,
+    repo,
+    enableRateLimit: false,
+    verifyIdToken: async (idToken: string) => {
+      const match = tokens[idToken];
+      if (!match) {
+        throw new UnauthorizedError('INVALID_FIREBASE_TOKEN', 'Invalid Firebase ID token.');
+      }
+      return match;
+    },
+  });
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -50,125 +57,94 @@ async function startTestServer(repo: MilevRepository = new DevMemoryRepository()
   };
 }
 
-function buildSignedInitData(user: {
-  id: number;
-  first_name: string;
-  last_name?: string;
-  username?: string;
-  language_code?: string;
-  is_premium?: boolean;
-}) {
-  const now = Math.floor(Date.now() / 1000);
-  return signTelegramInitDataForTest(
-    {
-      auth_date: String(now),
-      query_id: `q-${user.id}`,
-      user: JSON.stringify(user),
-    },
-    SYNTHETIC_BOT_TOKEN
-  );
-}
-
-function extractSessionCookie(res: Response): string {
-  const raw = res.headers.get('set-cookie');
-  assert.ok(raw, 'Expected Set-Cookie header');
-  const match = /milev_session=([^;]+)/.exec(raw);
-  assert.ok(match, 'Expected milev_session cookie');
-  return `milev_session=${match[1]}`;
-}
-
-test('health endpoint returns ok', async () => {
+test('health endpoint returns ok with Firebase Auth metadata', async () => {
   const srv = await startTestServer();
   try {
     const res = await fetch(`${srv.baseUrl}/api/health`);
     assert.equal(res.status, 200);
-    const body = (await res.json()) as { status: string; telegramConfigured: boolean };
+    const body = (await res.json()) as Record<string, unknown>;
     assert.equal(body.status, 'ok');
-    assert.equal(body.telegramConfigured, true);
+    assert.equal(body.authMode, 'firebase-auth');
+    assert.equal('telegramConfigured' in body, false);
   } finally {
     await srv.close();
   }
 });
 
-test('Telegram auth establishes HttpOnly session, prevents duplicate users, and supports logout revocation', async () => {
-  const srv = await startTestServer();
+test('Firebase auth session sync is idempotent, allows unverified email, and supports logout', async () => {
+  const tokens: Record<string, VerifiedFirebaseToken> = {
+    firebase_test_token_pioneer_1: {
+      uid: 'fb_uid_mourad',
+      email: 'mourad@milev.app',
+      emailVerified: false,
+      name: 'Mourad Benmaza',
+      picture: null,
+      signInProvider: 'password',
+      customClaims: {},
+    },
+  };
+  const srv = await startTestServer(new DevMemoryRepository(), tokens);
   try {
-    const initData = buildSignedInitData({
-      id: 424242,
-      first_name: 'Mourad',
-      last_name: 'Benmaza',
-      username: 'milev_pioneer',
-      language_code: 'fr',
-      is_premium: true,
-    });
-
     // First login
-    const loginRes = await fetch(`${srv.baseUrl}/api/auth/telegram`, {
+    const loginRes = await fetch(`${srv.baseUrl}/api/auth/session`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ initData }),
+      headers: {
+        Authorization: 'Bearer firebase_test_token_pioneer_1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
     });
     assert.equal(loginRes.status, 200);
-    const cookieHeader = extractSessionCookie(loginRes);
-    assert.ok(loginRes.headers.get('set-cookie')?.includes('HttpOnly'));
+    assert.equal(loginRes.headers.get('set-cookie'), null);
 
     const loginBody = (await loginRes.json()) as {
       verificationMode: string;
-      user: { id: string; telegramUserId: number };
+      authMethod: string;
+      emailVerified: boolean;
+      user: { id: string; firebaseUid: string; email: string };
       preferences: { language: string };
-      csrfToken: string;
     };
     assert.equal(loginBody.verificationMode, 'server_verified');
-    assert.equal(loginBody.user.telegramUserId, 424242);
-    assert.equal(loginBody.preferences.language, 'fr');
-    assert.ok(loginBody.csrfToken.length >= 20);
+    assert.equal(loginBody.authMethod, 'firebase');
+    assert.equal(loginBody.emailVerified, false);
+    assert.equal(loginBody.user.firebaseUid, 'fb_uid_mourad');
+    assert.equal(loginBody.preferences.language, 'en');
 
-    // Second login with same Telegram ID must reuse exact same user.id (no duplicate user row)
-    const login2Res = await fetch(`${srv.baseUrl}/api/auth/telegram`, {
+    // Second login with same Firebase UID must reuse exact same user.id (no duplicate user row)
+    const login2Res = await fetch(`${srv.baseUrl}/api/auth/session`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ initData }),
+      headers: {
+        Authorization: 'Bearer firebase_test_token_pioneer_1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
     });
     assert.equal(login2Res.status, 200);
     const login2Body = (await login2Res.json()) as { user: { id: string } };
     assert.equal(login2Body.user.id, loginBody.user.id);
 
-    // GET /api/auth/me works with cookie
+    // GET /api/auth/me works with Bearer token
     const meRes = await fetch(`${srv.baseUrl}/api/auth/me`, {
-      headers: { Cookie: cookieHeader },
+      headers: { Authorization: 'Bearer firebase_test_token_pioneer_1' },
     });
     assert.equal(meRes.status, 200);
-    const meBody = (await meRes.json()) as { user: { id: string }; csrfToken: string };
+    const meBody = (await meRes.json()) as { user: { id: string } };
     assert.equal(meBody.user.id, loginBody.user.id);
 
-    // Logout without CSRF fails (403)
-    const logoutNoCsrf = await fetch(`${srv.baseUrl}/api/auth/logout`, {
+    // Authenticated logout returns ok
+    const logoutRes = await fetch(`${srv.baseUrl}/api/auth/logout`, {
       method: 'POST',
-      headers: { Cookie: cookieHeader },
+      headers: { Authorization: 'Bearer firebase_test_token_pioneer_1' },
     });
-    assert.equal(logoutNoCsrf.status, 403);
-
-    // Logout with valid CSRF revokes session (200)
-    const logoutOk = await fetch(`${srv.baseUrl}/api/auth/logout`, {
-      method: 'POST',
-      headers: {
-        Cookie: cookieHeader,
-        'X-CSRF-Token': meBody.csrfToken,
-      },
-    });
-    assert.equal(logoutOk.status, 200);
-
-    // Revoked session cookie must now be rejected (401)
-    const afterLogoutMe = await fetch(`${srv.baseUrl}/api/auth/me`, {
-      headers: { Cookie: cookieHeader },
-    });
-    assert.equal(afterLogoutMe.status, 401);
+    assert.equal(logoutRes.status, 200);
+    const logoutBody = (await logoutRes.json()) as { ok: boolean };
+    assert.equal(logoutBody.ok, true);
   } finally {
     await srv.close();
   }
 });
 
-test('Rejects unauthorized requests and invalid payloads with strict status codes', async () => {
+test('Rejects unauthorized requests and returns 404 for removed legacy endpoints', async () => {
   const srv = await startTestServer();
   try {
     const protectedEndpoints = [
@@ -185,59 +161,70 @@ test('Rejects unauthorized requests and invalid payloads with strict status code
       assert.equal(res.status, 401, `Expected 401 for unauthenticated ${ep.method} ${ep.path}`);
     }
 
-    // Invalid auth payload -> 400
-    const badAuth = await fetch(`${srv.baseUrl}/api/auth/telegram`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ initData: '' }),
+    // Invalid Bearer token -> 401
+    const badBearer = await fetch(`${srv.baseUrl}/api/auth/me`, {
+      headers: { Authorization: 'Bearer invalid_firebase_bearer_token_123' },
     });
-    assert.equal(badAuth.status, 400);
+    assert.equal(badBearer.status, 401);
 
-    // Tampered initData -> 401
-    const tampered = buildSignedInitData({ id: 555, first_name: 'Test' }).replace('555', '556');
-    const badHashRes = await fetch(`${srv.baseUrl}/api/auth/telegram`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ initData: tampered }),
-    });
-    assert.equal(badHashRes.status, 401);
+    // Removed legacy routes -> 404
+    for (const legacyPath of ['/api/auth/telegram', '/api/auth/link-legacy', '/api/admin/legacy-recovery-codes']) {
+      const res = await fetch(`${srv.baseUrl}${legacyPath}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(res.status, 404, `Expected 404 for removed route ${legacyPath}`);
+    }
   } finally {
     await srv.close();
   }
 });
 
 test('Enforces strict user data isolation and Zod payload validation', async () => {
-  const srv = await startTestServer();
+  const tokens: Record<string, VerifiedFirebaseToken> = {
+    firebase_test_token_alice_1: {
+      uid: 'fb_alice',
+      email: 'alice@example.com',
+      emailVerified: true,
+      name: 'Alice',
+      picture: null,
+      signInProvider: 'google.com',
+      customClaims: {},
+    },
+    firebase_test_token_bob_1: {
+      uid: 'fb_bob',
+      email: 'bob@example.com',
+      emailVerified: false,
+      name: 'Bob',
+      picture: null,
+      signInProvider: 'password',
+      customClaims: {},
+    },
+  };
+  const srv = await startTestServer(new DevMemoryRepository(), tokens);
   try {
-    // Authenticate User A
-    const resA = await fetch(`${srv.baseUrl}/api/auth/telegram`, {
+    // Authenticate User A & User B
+    const resA = await fetch(`${srv.baseUrl}/api/auth/session`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        initData: buildSignedInitData({ id: 10001, first_name: 'Alice', username: 'alice_a' }),
-      }),
+      headers: { Authorization: 'Bearer firebase_test_token_alice_1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
     });
-    const cookieA = extractSessionCookie(resA);
-    const bodyA = (await resA.json()) as { csrfToken: string };
+    assert.equal(resA.status, 200);
 
-    // Authenticate User B
-    const resB = await fetch(`${srv.baseUrl}/api/auth/telegram`, {
+    const resB = await fetch(`${srv.baseUrl}/api/auth/session`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        initData: buildSignedInitData({ id: 20002, first_name: 'Bob', username: 'bob_b' }),
-      }),
+      headers: { Authorization: 'Bearer firebase_test_token_bob_1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
     });
-    const cookieB = extractSessionCookie(resB);
-    const bodyB = (await resB.json()) as { csrfToken: string };
+    assert.equal(resB.status, 200);
 
     // User A updates language to 'ar' and claims daily bonus
     const prefResA = await fetch(`${srv.baseUrl}/api/users/me/preferences`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        Cookie: cookieA,
-        'X-CSRF-Token': bodyA.csrfToken,
+        Authorization: 'Bearer firebase_test_token_alice_1',
       },
       body: JSON.stringify({ language: 'ar', batterySaver: true }),
     });
@@ -245,10 +232,7 @@ test('Enforces strict user data isolation and Zod payload validation', async () 
 
     const claimResA = await fetch(`${srv.baseUrl}/api/rewards/daily-claim`, {
       method: 'POST',
-      headers: {
-        Cookie: cookieA,
-        'X-CSRF-Token': bodyA.csrfToken,
-      },
+      headers: { Authorization: 'Bearer firebase_test_token_alice_1' },
     });
     assert.equal(claimResA.status, 200);
     const claimBodyA = (await claimResA.json()) as { progress: { xp: number; dailyClaimed: boolean } };
@@ -257,7 +241,7 @@ test('Enforces strict user data isolation and Zod payload validation', async () 
 
     // User B remains unaffected (isolated preferences, rewards, and activity)
     const userResB = await fetch(`${srv.baseUrl}/api/users/me`, {
-      headers: { Cookie: cookieB },
+      headers: { Authorization: 'Bearer firebase_test_token_bob_1' },
     });
     assert.equal(userResB.status, 200);
     const userBodyB = (await userResB.json()) as {
@@ -273,8 +257,7 @@ test('Enforces strict user data isolation and Zod payload validation', async () 
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
-        Cookie: cookieB,
-        'X-CSRF-Token': bodyB.csrfToken,
+        Authorization: 'Bearer firebase_test_token_bob_1',
       },
       body: JSON.stringify({ language: 'es', extraAdminField: true }),
     });
@@ -285,8 +268,7 @@ test('Enforces strict user data isolation and Zod payload validation', async () 
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Cookie: cookieB,
-        'X-CSRF-Token': bodyB.csrfToken,
+        Authorization: 'Bearer firebase_test_token_bob_1',
       },
       body: JSON.stringify({ content: '   ' }),
     });
@@ -299,7 +281,7 @@ test('Enforces strict user data isolation and Zod payload validation', async () 
 test('Sanitizes unexpected database errors without leaking stack traces', async () => {
   const brokenRepo = new DevMemoryRepository();
   brokenRepo.healthCheck = async () => {
-    throw new Error('ECONNREFUSED postgres://secretuser:secretpass@10.0.0.1/milev');
+    throw new Error('ECONNREFUSED secret_internal_firestore_endpoint');
   };
 
   const srv = await startTestServer(brokenRepo);
@@ -307,7 +289,7 @@ test('Sanitizes unexpected database errors without leaking stack traces', async 
     const res = await fetch(`${srv.baseUrl}/api/health`);
     assert.equal(res.status, 500);
     const text = await res.text();
-    assert.ok(!text.includes('secretpass'));
+    assert.ok(!text.includes('secret_internal_firestore_endpoint'));
     assert.ok(!text.includes('ECONNREFUSED'));
     const parsed = JSON.parse(text) as { error: { code: string } };
     assert.equal(parsed.error.code, 'INTERNAL_SERVER_ERROR');

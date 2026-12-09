@@ -37,7 +37,7 @@ export function createPreferencesRouter(deps) {
             next(err);
         }
     };
-    router.patch('/me/preferences', deps.requireAuth, deps.requireCsrf, validateBody(updatePreferencesSchema), updateHandler);
-    router.patch('/preferences', deps.requireAuth, deps.requireCsrf, validateBody(updatePreferencesSchema), updateHandler);
+    router.patch('/me/preferences', deps.requireAuth, validateBody(updatePreferencesSchema), updateHandler);
+    router.patch('/preferences', deps.requireAuth, validateBody(updatePreferencesSchema), updateHandler);
     return router;
 }

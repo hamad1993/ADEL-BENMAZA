@@ -4,11 +4,7 @@ import {
   MethodNotAllowedError,
   NotFoundError,
 } from '../../backend/src/utils/errors.js';
-import {
-  assertCookieCsrfIfApplicable,
-  assertVerifiedEmail,
-  authenticateServerlessRequest,
-} from '../_lib/auth.js';
+import { authenticateServerlessRequest } from '../_lib/auth.js';
 import { getServerlessRuntime } from '../_lib/firebase.js';
 import {
   applyCorsAndPreflight,
@@ -60,8 +56,6 @@ export default async function handler(
       }
 
       const auth = await authenticateServerlessRequest(req, runtime);
-      assertVerifiedEmail(auth);
-      assertCookieCsrfIfApplicable(req, auth, runtime.config.sessionSecret);
       const result = await runtime.repo.claimDailyBonus(auth.user.id);
       sendJson(res, 200, result);
       return;
@@ -73,8 +67,6 @@ export default async function handler(
       }
 
       const auth = await authenticateServerlessRequest(req, runtime);
-      assertVerifiedEmail(auth);
-      assertCookieCsrfIfApplicable(req, auth, runtime.config.sessionSecret);
 
       const parsedId = taskIdSchema.safeParse(segments[1]);
       if (!parsedId.success) {
